@@ -14,7 +14,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite; hardware tests are marked `dongle`. |
 | `tools/` | Capture and fuzzing helpers for protocol work. |
-| `scripts/` | `run_tests.sh`, `release_notes.py`. |
+| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`. |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
 ## Setup and everyday loop
@@ -23,9 +23,10 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 git clone -b dev https://github.com/raetha/wyzesense2mqtt && cd wyzesense2mqtt
 bash scripts/run_tests.sh          # makes .venv/ the first time, then ruff + pytest
 bash scripts/run_tests.sh --hardware --dongle /dev/hidraw0   # with a dongle attached
+docker build -t ws2m-hub:test -f docker/Dockerfile.hub . && scripts/test_image.sh hub ws2m-hub:test
 ```
 
-Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the images; `requirements-dev.txt` holds the lint and test tools, pinned. Dependabot proposes updates to all of them, the base images and the Actions.
+Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the images; `requirements-dev.txt` holds the lint and test tools, pinned. Dependabot proposes updates to all of them, the base images and the Actions: minor and patch updates in one pull request per ecosystem, a new major version in its own. It reads its configuration from `main`, so a change to it applies after the next release.
 
 ## Branches and releases
 
@@ -33,7 +34,7 @@ Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the i
 
 | Branch | What goes there | What a push does |
 | --- | --- | --- |
-| `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `hub/config.py` if `v<version>` isn't tagged yet; resets `dev` to `main`. |
+| `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `hub/config.py` if it isn't tagged yet (`X.Y.Z`; `vX.Y.Z` for 4.0.2 and earlier); resets `dev` to `main`. |
 | `dev` | Work that's been adopted, ready for the next release, and Dependabot's merges. `## [Unreleased]` in `CHANGELOG.md` is kept up to date here. | Publishes the test images and updates the WS2M Hub (devel) app. |
 | `try/<topic>` | Experiments that may be dropped. Branched from `dev`. | Nothing by itself; open a (draft) pull request into `dev` to run CI. |
 
@@ -47,10 +48,10 @@ Day to day:
 
 Releasing (only when the owner asks):
 
-1. On `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/vX.Y.Z...dev`, `[X.Y.Z]: …/compare/v<previous>...vX.Y.Z`), and check `VERSION` in `hub/config.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
+1. On `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/X.Y.Z...dev`, `[X.Y.Z]: …/compare/<previous>...X.Y.Z`, where the previous tag is `v4.0.2` for the first release after it), and check `VERSION` in `hub/config.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
 2. Open a pull request from `dev` into `main` titled "WyzeSense2MQTT X.Y.Z", with the new changelog section as its description.
 3. The owner squash-merges it.
-4. CI on `main` publishes the images, creates the tag `vX.Y.Z` and the GitHub release (the changelog section plus install notes, with the hub and remote packages attached), bumps the WS2M Hub app, and resets `dev` to `main` if `dev` has no newer work. If it does, reset by hand once that work is released: `git checkout dev && git reset --hard origin/main && git push --force-with-lease`.
+4. CI on `main` publishes the images, creates the tag `X.Y.Z` (no leading "v" after 4.0.2) and the GitHub release (the changelog section plus install notes, with the hub and remote packages attached), bumps the WS2M Hub app, and resets `dev` to `main` if `dev` has no newer work. If it does, reset by hand once that work is released: `git checkout dev && git reset --hard origin/main && git push --force-with-lease`.
 
 Versions follow [Semantic Versioning](https://semver.org/).
 
@@ -61,15 +62,16 @@ Repository settings (owner, one time):
 - **Settings → Branches → classic branch protection rule for `dev`**: nothing required, deletions not allowed (so auto-delete never removes `dev` after a release pull request), **force pushes allowed** (sync-dev resets `dev` with one). A classic rule, not a ruleset: a ruleset's "Restrict deletions" has been reported not to stop auto-delete when an admin can bypass it.
 - **Settings → Secrets and variables → Actions**: `HA_APPS_PAT`, a token with contents write access to raetha/home-assistant-apps (to send it the version just published).
 - **Code security**: CodeQL default setup.
+- **Actions → General → Approval for running fork pull request workflows**: GitHub holds a first-time contributor's run until the owner approves it on the pull request; unapproved, it expires as a failure with no jobs after 30 days.
 
 ### What CI does
 
 `.github/workflows/build.yml`:
 
-- **Every push and pull request:** `scripts/release_notes.py check` (fails without `[Unreleased]`; for pull requests into `main` and pushes to `main`, also without a dated section for the current version, so an undated release can't merge), ruff check and format, byte-compile, pytest.
+- **Every push and pull request:** `scripts/release_notes.py check` (fails without `[Unreleased]`; for pull requests into `main` and pushes to `main`, also without a dated section for the current version, so an undated release can't merge), ruff check and format, byte-compile, pytest. Both images are built for every platform without publishing them, and `scripts/test_image.sh` runs each one: the hub has to find its broker through a stand-in Supervisor.
 - **`CI passed`:** a gate job that passes only when every check above did; it's the one status check the `main` ruleset requires. Every checkout uses `persist-credentials: false` except sync-dev's, the one job that pushes with git.
 - **Push to `dev`:** builds both images for every platform and pushes the tags `dev`, `devel` (the test tag before the branch rename, kept for existing pulls) and `<version>-dev.<run>`; then sends `ws2m-dev` with that version to raetha/home-assistant-apps.
-- **Push to `main` with an untagged version:** pushes the images as `X.Y.Z`, `X.Y`, `latest` and `vX.Y.Z` (the tag style of earlier releases), creates the tag and GitHub release, sends `ws2m-release` to the app repository.
+- **Push to `main` with an untagged version:** pushes the images as `X.Y.Z`, `X.Y` and `latest` (releases up to 4.0.2 were also tagged `vX.Y.Z`), creates the tag and GitHub release, sends `ws2m-release` to the app repository.
 - **Every push to `main`:** `sync-dev`.
 
 Secrets are only used on pushes, never on pull requests.

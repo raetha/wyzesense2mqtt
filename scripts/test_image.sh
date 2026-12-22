@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Smoke-test a built image: scripts/test_image.sh hub|remote <image>
+#
+# hub:    the CLI tools load, and with a Home Assistant app's blank MQTT options the
+#         entry point gets the broker from a stand-in Supervisor.
+# remote: the relay and its dependencies load.
+set -euo pipefail
+
+part=${1:?usage: test_image.sh hub|remote <image>}
+image=${2:?usage: test_image.sh hub|remote <image>}
+
+py() { docker run --rm --entrypoint python3 "$image" "$@"; }
+
+if [ "$part" = remote ]; then
+    py __main__.py --help > /dev/null
+    py -c "import frame_queue, remote, websockets, zeroconf"
+    echo "remote image OK"
+    exit 0
+fi
+
+py -m cli.dongle_tool --help > /dev/null
+py -m cli.mqtt_tool --help > /dev/null
+
+net="ws2m-test-$$"
+data=$(mktemp -d)
+cleanup() {
+    docker rm -f "$net-supervisor" "$net-hub" > /dev/null 2>&1 || true
+    docker network rm "$net" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+docker network create "$net" > /dev/null
+
+docker run -d --name "$net-supervisor" --network "$net" --network-alias supervisor \
+    --entrypoint python3 "$image" -c '
+import http.server, json
+class Supervisor(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = self.path == "/services/mqtt" and self.headers.get("Authorization") == "Bearer good"
+        self.send_response(200 if ok else 400)
+        self.end_headers()
+        broker = {"host": "core-mosquitto", "port": 1883, "username": "addons", "password": "x"}
+        self.wfile.write(json.dumps({"result": "ok", "data": broker} if ok else {"result": "error"}).encode())
+http.server.HTTPServer(("", 80), Supervisor).serve_forever()
+' > /dev/null
+
+# The WS2M Hub app's default options (Supervisor always writes all of them).
+cat > "$data/options.json" << 'JSON'
+{
+  "mqtt_host": "", "mqtt_port": 1883, "mqtt_username": "", "mqtt_password": "",
+  "mqtt_client_id": "ws2m", "mqtt_clean_session": false, "mqtt_keepalive": 60,
+  "self_topic_root": "ws2m", "hass_topic_root": "homeassistant", "hass_discovery": true,
+  "dongle": "auto", "log_level": "INFO"
+}
+JSON
+chmod 755 "$data"
+
+# start_hub <supervisor token> <text to wait for in the log>
+start_hub() {
+    docker rm -f "$net-hub" > /dev/null 2>&1 || true
+    docker run -d --name "$net-hub" --network "$net" -e SUPERVISOR_TOKEN="$1" \
+        -v "$data/options.json:/data/options.json:ro" "$image" > /dev/null
+    for _ in $(seq 30); do
+        if docker logs "$net-hub" 2>&1 | grep -F -- "$2" > /dev/null; then return 0; fi
+        sleep 1
+    done
+    echo "FAILED: '$2' never appeared in the hub's log:" >&2
+    docker logs "$net-hub" >&2
+    docker logs "$net-supervisor" >&2
+    exit 1
+}
+
+start_hub good "Mosquitto detected — connecting to core-mosquitto:1883"
+start_hub good "Could not reach MQTT broker core-mosquitto:1883"
+start_hub refused "Supervisor offered no MQTT broker"
+echo "hub image OK"

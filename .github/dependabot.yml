@@ -1,5 +1,6 @@
 # Keeps the CI actions, the base images and the Python dependencies up to date
-# (weekly pull requests into dev, so they ship with the next release).
+# (weekly pull requests into dev, so they ship with the next release). Minor and patch
+# updates arrive as one pull request per ecosystem; a new major version gets its own.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,6 +8,10 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /docker
     target-branch: dev
@@ -17,3 +22,7 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]

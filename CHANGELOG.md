@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [4.0.3] - 2026-12-22
+
+Fixes the Home Assistant app's automatic Mosquitto setup, and makes MQTT
+connection problems visible in the log. Nothing to do on upgrade, unless you
+pin a `vX.Y.Z` image tag (see below).
+
+### Changed
+
+- Release tags and Docker image tags no longer start with "v": this release is `4.0.3`, and its images are `ghcr.io/raetha/ws2m-hub:4.0.3` (and `4.0`, `latest`), with no `v4.0.3`. If you pin a `vX.Y.Z` image, switch to `X.Y.Z` (4.0.2 is published under both). Releases up to 4.0.2 keep their `v` tags.
+- The README shows which Wyze device you need (the small USB bridge, WHSB1, not the Wyze Sense Hub) and how to get started in Home Assistant. Thanks to @felafel for the photo. ([#127](https://github.com/raetha/wyzesense2mqtt/issues/127))
+- Entry Sensor v2 and Motion Sensor v2 are listed as working with the bridge's original firmware. Thanks to @catskul. ([#125](https://github.com/raetha/wyzesense2mqtt/issues/125))
+
+### Fixed
+
+- **Home Assistant app: the Mosquitto broker is found automatically again.** With the MQTT options left blank, as the app's documentation recommends, 4.0.x always stopped with "no Mosquitto broker app was found". If you filled in the broker's details to get around this, you can clear them again. Thanks to @catskul for finding the cause. ([#116](https://github.com/raetha/wyzesense2mqtt/issues/116))
+- **A broker that can't be reached is now reported in the log**, with the reason, each time the hub retries. It used to wait silently, with nothing logged after "Connecting to MQTT broker".
+- **`mqtt_host` accepts `mqtt://192.168.1.10` and `192.168.1.10:1883`** as well as a plain address; before, the hub never connected. A port given this way is used instead of `mqtt_port`. Addresses it can't use, such as `mqtts://`, stop it with a clear error.
+
+### Internal
+
+- Pull requests build both images for every platform and smoke-test them, and nothing is published unless that passes.
+- Dependabot groups minor and patch updates into one pull request per ecosystem.
+- Updated paho-mqtt to 2.2.0 and zeroconf to 0.154.1.
+- The license names the copyright holder as Elias Hunt (raetha).
+
 ## [4.0.2] - 2026-11-02
 
 Makes the Home Assistant apps usable with 4.x, and helps with old dongles
@@ -351,7 +376,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...dev
+[4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/raetha/wyzesense2mqtt/compare/v3.1.0...v4.0.0

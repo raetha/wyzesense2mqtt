@@ -10,10 +10,11 @@ of the codebase never hard-codes paths.
 import logging
 import os
 import uuid
+from urllib.parse import urlsplit
 
 import yaml
 
-VERSION = "4.0.2"
+VERSION = "4.0.3"
 
 # ---------------------------------------------------------------------------
 # Directory / file name constants
@@ -166,6 +167,35 @@ def write_yaml(path: str, data: dict, logger: logging.Logger | None = None) -> b
 # ---------------------------------------------------------------------------
 
 
+def _split_mqtt_host(cfg: dict) -> str | None:
+    """Reduce an mqtt_host given as a URL or host:port to the bare host, moving a port into mqtt_port.
+
+    Returns a description of the problem if the value can't be used, else None.
+    """
+    host = str(cfg["mqtt_host"]).strip()
+    if "://" in host:
+        scheme = host.split("://", 1)[0].lower()
+        if scheme not in ("mqtt", "tcp"):
+            return f"'mqtt_host' starts with '{scheme}://', which is not supported: use a plain hostname or IP address."
+        url = host
+    elif host.count(":") == 1:
+        url = f"//{host}"
+    else:
+        cfg["mqtt_host"] = host
+        return None
+    try:
+        parts = urlsplit(url)
+        name, port = parts.hostname, parts.port
+    except ValueError:
+        name = port = None
+    if not name:
+        return "'mqtt_host' is not a valid hostname or IP address."
+    cfg["mqtt_host"] = name
+    if port:
+        cfg["mqtt_port"] = port
+    return None
+
+
 def load_config(logger: logging.Logger | None = None) -> tuple[dict | None, dict | None]:
     """Load the main configuration.
 
@@ -180,7 +210,7 @@ def load_config(logger: logging.Logger | None = None) -> tuple[dict | None, dict
         (config, config_from_file)  –  config_from_file is None when no file
         existed yet, which callers can use to decide whether to write a new one.
         Returns (None, None) when the config is fatally invalid (e.g. no
-        mqtt_host set from any source).
+        mqtt_host set from any source, or one that isn't usable).
     """
     cfg = dict(DEFAULT_CONFIG)
 
@@ -229,6 +259,15 @@ def load_config(logger: logging.Logger | None = None) -> tuple[dict | None, dict
     # Validate required fields
     if not cfg.get("mqtt_host"):
         msg = "Configuration error: 'mqtt_host' is required but not set."
+        if logger:
+            logger.error(msg)
+        else:
+            print(msg)
+        return None, None
+
+    problem = _split_mqtt_host(cfg)
+    if problem:
+        msg = f"Configuration error: {problem}"
         if logger:
             logger.error(msg)
         else:
