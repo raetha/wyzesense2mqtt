@@ -91,8 +91,9 @@ import time
 from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
-from config import VERSION, get_migration_value, set_migration_value
+from config import get_migration_value, set_migration_value
 from sensors import BINARY_SENSOR_TYPES, DEVICE_CLASS_OPTIONS, INVERTIBLE_SENSOR_TYPES, SENSOR_TYPES
+from ws2m_version import BUILD
 
 # ---------------------------------------------------------------------------
 # Fixed constants
@@ -1251,12 +1252,12 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense2MQTT Hub",
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
             },
             "availability": [{"topic": hub_status_topic(cfg, hub_id)}],
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1306,7 +1307,7 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense2MQTT Remote",
                 "name": f"WyzeSense Remote {remote_id[:8]}",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "via_device": f"ws2m_hub_{hub_id}",
             },
             "availability": [
@@ -1316,7 +1317,7 @@ class MqttGateway:
             "availability_mode": "all",
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1358,14 +1359,14 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense Bridge Dongle",
                 "name": f"WyzeSense Dongle {dongle_mac}",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "via_device": via_device,
             },
             "availability": [{"topic": hub_status_topic(cfg, hub_id)}],
             "availability_mode": "all",
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1463,7 +1464,7 @@ class MqttGateway:
             },
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,

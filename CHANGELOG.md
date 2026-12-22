@@ -17,6 +17,8 @@ Makes the remote bridge work, recovers by itself from USB and broker trouble, an
 - **Devices come back by themselves after the MQTT broker lost its saved messages,** for example when it restarted without persistence. ws2m had to be restarted for that.
 - **Home Assistant app: an option to accept remotes** (`hub_ws_enabled`). See the app's documentation for the port to open.
 
+- **The log says which version is starting,** including the build number of a test build, for the hub and the remote. Home Assistant shows the same on the device pages.
+
 ### Changed
 
 - **Entity names follow Home Assistant's conventions.** Battery, signal strength, temperature and humidity were all shown with just the device's name; they're now "Front Door Battery" and so on, in Home Assistant's language. The keypad's motion sensor and the Restart buttons are translated too, a dongle's "Connection state" is now "Connectivity", and the hub's "Hub Health" is "Health". Names you gave an entity yourself stay.
@@ -41,10 +43,12 @@ Makes the remote bridge work, recovers by itself from USB and broker trouble, an
 - **The container turns unhealthy when ws2m hangs,** as documented, and not only when its dongles fail.
 - After a crash or power cut, sensors aren't shown as unavailable because of an old saved state: it's now saved every hour.
 - Chip temperatures below 0 °C are shown correctly.
+- **Sensors in `sensors.yaml` that no dongle has paired are cleaned up after `orphan_retention_days`,** as documented. They were reported as orphaned every hour and never removed.
 - The log no longer counts every sensor once per dongle, and lists the sensors that were never heard from in one line.
 
 ### Security
 
+- **The images contain the security fixes available when they're built:** the newest Alpine packages (including fixes for BusyBox and SQLite), and no pip, whose bundled setuptools has known vulnerabilities. Each build is scanned, and fails on a known vulnerability that has a fix.
 - Updated PyYAML to 6.0.5, which fixes a way to stall it with a crafted file (CVE-2026-142207).
 - A remote's token file is private from the moment it's created.
 
