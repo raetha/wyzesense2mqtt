@@ -36,7 +36,7 @@ Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the i
 | --- | --- | --- |
 | `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `hub/config.py` if it isn't tagged yet (`X.Y.Z`; `vX.Y.Z` for 4.0.2 and earlier); resets `dev` to `main`. |
 | `dev` | Work that's been adopted, ready for the next release, and Dependabot's merges. `## [Unreleased]` in `CHANGELOG.md` is kept up to date here. | Publishes the test images and updates the WS2M Hub (devel) app, if anything in the images changed. |
-| `try/<topic>` | Experiments that may be dropped. Branched from `dev`. | Nothing by itself; open a (draft) pull request into `dev` to run CI. |
+| `try/<topic>` | Experiments that may be dropped. Branched from `dev`. | Nothing by itself; open a pull request into `dev` to run CI. |
 
 Day to day:
 

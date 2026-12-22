@@ -48,14 +48,22 @@ def start_hub(tmp_config_dir, monkeypatch):
     bridges = []
 
     def _start(dongles, sensors=None, **cfg):
-        by_path = {f"/sim/{d.mac}": d for d in dongles}
-
         def _open(self, device):
-            self._fd = by_path[device].open()
+            self.dongle = next((d for d in dongles if d.plugged and d.path == device), None)
+            if self.dongle is None:
+                raise FileNotFoundError(2, "No such file or directory", device)
+            self._fd = self.dongle.open()
             os.set_blocking(self._fd, False)
 
-        monkeypatch.setattr(bridge_module, "find_all_dongle_devices", lambda: list(by_path))
+        def _read(self):
+            if not self.dongle.plugged:
+                raise OSError(19, "No such device")
+            return real_read(self)
+
+        real_read = dongle_protocol.LocalTransport.read
+        monkeypatch.setattr(bridge_module, "find_all_dongle_devices", lambda: [d.path for d in dongles if d.plugged])
         monkeypatch.setattr(dongle_protocol.LocalTransport, "__init__", _open)
+        monkeypatch.setattr(dongle_protocol.LocalTransport, "read", _read)
         pathlib.Path(config.config_path("config.yaml")).write_text(yaml.safe_dump({"mqtt_host": "broker"} | cfg))
         if sensors:
             pathlib.Path(config.config_path("sensors.yaml")).write_text(yaml.safe_dump(sensors))
@@ -203,3 +211,75 @@ def test_nothing_is_published_while_nothing_changes(start_hub):
     for _ in range(3):
         bridge._update_hub_health(bridge._workers)
     assert broker.messages[start:] == []
+
+
+def test_a_dongle_that_comes_back_elsewhere_is_used_again(start_hub):
+    """Unplugged and plugged in again: another /dev node, the same dongle."""
+    dongle, other = SimulatedDongle("LOCALDGL", ["LOCALSEN"]), SimulatedDongle("OTHERDGL", ["OTHERSEN"])
+    bridge, broker = start_hub([dongle, other])
+    dongle.alarm("LOCALSEN")
+    wait_for(lambda: broker.last("ws2m/sensor/LOCALSEN/status") == "online", "the sensor")
+
+    dongle.plugged = False
+    lost = next(w for w in bridge._workers if w.dongle_mac == "LOCALDGL")
+    wait_for(lambda: lost.check_health() or lost.failed, "the hub to notice")
+    assert broker.last("ws2m/dongle/LOCALDGL/status") == "offline"
+    assert broker.last("ws2m/sensor/LOCALSEN/status") == "offline"
+    bridge._open_missing_dongles(bridge._resolve_device_paths(quiet=True))
+    assert lost in bridge._workers
+
+    dongle.plugged, dongle.path = True, "/sim/elsewhere"
+    bridge._open_missing_dongles(bridge._resolve_device_paths(quiet=True))
+    assert sorted(w.dongle_mac for w in bridge._workers) == ["LOCALDGL", "OTHERDGL"]
+    assert broker.last("ws2m/dongle/LOCALDGL/status") == "online"
+    assert broker.last("ws2m/sensor/LOCALSEN/status") == "online", "without waiting for its next message"
+    start = len(broker.messages)
+    dongle.alarm("LOCALSEN", state=0)
+    wait_for(lambda: broker.seen("ws2m/sensor/LOCALSEN", '"state": "closed"', after=start), "events again")
+    broker.send("ws2m/dongle/LOCALDGL/remove", "LOCALSEN")
+    assert dongle.sensors == [], "commands reach the dongle where it is now"
+
+
+def test_a_dongle_that_cannot_be_opened_does_not_hold_up_the_others(start_hub, monkeypatch):
+    stuck, working = SimulatedDongle("STUCKDGL", []), SimulatedDongle("LOCALDGL", ["LOCALSEN"])
+    monkeypatch.setattr(stuck, "open", lambda: os.open("/dev/null", os.O_RDWR))  # takes commands, never answers
+    bridge, broker = start_hub([stuck, working])
+    assert [w.dongle_mac for w in bridge._workers] == ["LOCALDGL"]
+    assert list(bridge._dongle_errors) == ["/sim/STUCKDGL"]
+    assert broker.last(f"ws2m/hub/{bridge._hub_id}/health") == "healthy"
+
+
+def test_a_hub_whose_only_dongle_cannot_be_opened_is_degraded(start_hub):
+    bridge, broker = start_hub([], dongle="/sim/gone")
+    assert broker.last(f"ws2m/hub/{bridge._hub_id}/health") == "degraded"
+
+
+def test_everything_is_published_again_after_the_broker_lost_it(start_hub):
+    dongle = SimulatedDongle("LOCALDGL", ["LOCALSEN"])
+    bridge, broker = start_hub([dongle])
+    dongle.alarm("LOCALSEN")
+    config = "homeassistant/device/ws2m_sensor_LOCALSEN/config"
+    wait_for(lambda: broker.last(config), "the sensor in HA")
+    before = {topic for topic, payload in broker.messages if payload and topic != "ws2m/sensor/LOCALSEN"}
+
+    broker.messages.clear()
+    broker.loop_start()  # connects again
+    wait_for(lambda: broker.last("ws2m/sensor/LOCALSEN/status") == "online", "the sensor again")
+    wait_for(lambda: before <= {topic for topic, _ in broker.messages}, "the rest")
+
+
+def test_the_broker_is_told_what_to_say_when_the_hub_dies(start_hub, tmp_config_dir):
+    data = tmp_config_dir / "config"
+    token = data / "remotes" / "old-remote" / "token"
+    token.parent.mkdir(parents=True)
+    token.write_text("secret")
+    (data / "state.yaml").write_text(yaml.safe_dump({"SENSOR01": {"dongle": "GONE_DGL", "online": True}}))
+    bridge, broker = start_hub([SimulatedDongle("LOCALDGL", ["LOCALSEN"])])
+    status = f"ws2m/hub/{bridge._hub_id}/status"
+    assert broker.will == (status, "offline")
+    first = [topic for topic, _ in broker.messages].index(status)
+    assert broker.messages[first][1] == "online"
+    earlier = dict(broker.messages[:first])
+    assert earlier["ws2m/dongle/GONE_DGL/status"] == earlier["ws2m/remote/old-remote/status"] == "offline"
+    bridge._restart_requested.set()
+    wait_for(lambda: broker.last(status) == "offline", "the hub to say goodbye")

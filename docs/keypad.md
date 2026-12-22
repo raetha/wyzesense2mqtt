@@ -80,9 +80,10 @@ ws2m subscribes to this topic so that Home Assistant or Alarmo can reflect the c
 ```
 ws2m/sensor/<mac>/status   →  "online" / "offline"   (sensor heartbeat)
 ws2m/dongle/<dongle_mac>/status →  "online" / "offline"   (dongle connectivity)
+ws2m/hub/<uuid>/status     →  "online" / "offline"   (ws2m itself)
 ```
 
-The keypad is marked unavailable in HA if either topic goes offline (`availability_mode: all`). The dongle topic goes offline if the USB dongle disconnects or the bridge stops.
+The keypad is marked unavailable in HA if any of them goes offline (`availability_mode: all`).
 
 ---
 

@@ -24,14 +24,16 @@ The whole project and raetha/home-assistant-apps, after 4.0.3, on Python 3.15. M
 3. **Correctness: the main result.** Remotes could not stay connected in any 4.0.x release: `_handle_connection` returned after the hand-off, and websockets closes the connection then. A test asserted that behaviour with mocks on both sides. Also fixed: a reconnected remote dongle stayed failed (and its sensors would have been orphaned), "Remove remote" cleared every sensor's topics, numeric passwords, class reset after 3.x, one bad packet or failing command ending a thread, pairing on the MQTT thread, new sensors not counted as paired, the healthcheck not looking at the file's age, the remote's systemd script. Each has a regression test (the health check in the image smoke test), except the systemd script, which was run by hand.
 4. **Tests:** built half-initialised objects with `__new__`; they use the constructors now. `tests/simulated_dongle.py` and `test_end_to_end.py` added.
 5. **Performance,** simulated sensors on a session machine: start 0.9 s with 10 sensors, 1.2 s with 100; 1.4 to 1.6 ms of CPU per event; idle CPU 0.1 %; 27 MiB at most. Idle messages: 0 (was 12 a minute).
-6. **Quality bar** (Home Assistant's MQTT guidance): PIN count's category and the value templates fixed; entity names, attributes and availability in the backlog.
+6. **Quality bar** (Home Assistant's MQTT guidance): PIN count's category and the value templates fixed; entity names and availability fixed in 4.1.0, attributes in the backlog.
 7. **Upstream:** Home Assistant to 2026.12.3 has no change to MQTT discovery. No protocol changes in HclX/WyzeSensePy, HclX/WyzeSenseUpdater or AK5nowman/WyzeSense since 4.0.0.
-8. **Translations:** not applicable. MQTT discovery can't carry translated names, and the project has no other interface. (Leaving `name` out, in the backlog, gets Home Assistant's own.)
+8. **Translations:** not applicable. MQTT discovery can't carry translated names, and the project has no other interface. (Leaving `name` out where a device class has one gets Home Assistant's own.)
 9. **Documentation:** keypad topics and state byte, climate unit, systemd setup, health check and mDNS claims corrected; `CONTRIBUTING.md` and "Test builds" added.
 10. **Leftovers:** the dongle picker's lookup of a folder layout that never shipped, stale comments, unused subscription bookkeeping.
 11. **Design:** one `MqttGateway.subscribe` replaces 25 separate registrations, and covers reconnects and failing callbacks. Splitting `bridge.py` is proposed in the backlog.
 12. **As users run it:** numeric and empty settings, `false` options in the app, broken YAML, no broker, 100 sensors. Not tried: real hardware, a real Supervisor.
 13. **`repo-workflow`:** test builds only when the images change and numbered per version, `sync-dev` for release branches, workflow tests and `CONTRIBUTING.md` brought in line. Rulesets, merge settings and `dev`'s protection are as described.
+
+**After the review,** the owner took its proposals into 4.1.0: hub availability with a last will, publishing again after a broker reconnect, entity names, reopening local dongles, and remotes for the Home Assistant app. Checked with the simulated dongles, a hub process killed with `kill -9`, a broker restarted without persistence, and Home Assistant 2026.10.4's MQTT integration (101 of 101 entities; all unavailable while the hub is, and back with it).
 
 ## 2026-11-02: move to the shared repository workflow
 

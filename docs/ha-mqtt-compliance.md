@@ -22,7 +22,8 @@ Each component entry includes:
 - `unique_id`, `value_template`, `device_class`, etc.
 - `value_template` with `| default('')`: a message carries only some of a sensor's values, HA ignores an empty result, and it logs a warning for a missing key.
 - `entity_category`: HA refuses `config` on a `sensor` or `binary_sensor`.
-- `has_entity_name: true`, with a short name such as `"Extension probe"`. `name: null` gives an entity the device's own name, which is meant for the device's main entity only (see [the backlog](backlog.md)).
+- `has_entity_name: true`, with a short sentence-case name such as `"Extension probe"`. Two exceptions: `name: null` gives a device's main entity (contact, motion, leak, the keypad's alarm panel) the device's own name, and where the device class says it all (`battery`, `temperature`, `connectivity`) `name` is left out, so Home Assistant uses its own translated one.
+- `availability` with `availability_mode: all`: a sensor's own status, its dongle's, the remote's if there is one, and the hub's (`<self_topic_root>/hub/<uuid>/status`, which is also the MQTT last will).
 
 Device-level fields (`device`, `origin`, `availability`, `availability_mode`, `state_topic`, `qos`) are set once at the top level and shared by all components.
 
@@ -55,11 +56,13 @@ QoS and retain can't be configured (3.x had `mqtt_qos` and `mqtt_retain`). They 
 
 | Message type | QoS | Retain | Rationale |
 |---|---|---|---|
-| Status (online/offline) | 1 | true | HA must recover availability after restart |
+| Status (online/offline), and the hub's last will | 1 | true | HA must recover availability after restart |
 | Discovery config | 1 | true | HA must recover entity config after restart |
 | Sensor data payload | 0 | false | High-frequency; stale reads undesirable |
 | Commands (buttons, selects) | 1 | false | Reliable delivery; must not replay on reconnect |
 | Number/config state topics | 1 | true | HA must recover current values after restart |
+
+Everything retained is published again after each reconnect to the broker, which may have lost it. Home Assistant ignores a discovery message it already has, so its birth message (`homeassistant/status`) isn't needed.
 
 ## Discovery payload tagging & manual cleanup
 
