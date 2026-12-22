@@ -48,9 +48,9 @@ Day to day:
 
 Releasing (only when the owner asks):
 
-1. On `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/X.Y.Z...dev`, `[X.Y.Z]: …/compare/<previous>...X.Y.Z`, where the previous tag is `v4.0.2` for the first release after it), and check `VERSION` in `hub/config.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
-2. Open a pull request from `dev` into `main` titled "WyzeSense2MQTT X.Y.Z", with the new changelog section as its description.
-3. The owner squash-merges it.
+1. On a branch `release/X.Y.Z` off `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/X.Y.Z...dev`, `[X.Y.Z]: …/compare/<previous>...X.Y.Z`, where the previous tag is `v4.0.2` for the first release after it), and check `VERSION` in `hub/config.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
+2. Open a pull request from it into `main` titled "WyzeSense2MQTT X.Y.Z", with the new changelog section as its description.
+3. The owner tries the current test build and squash-merges it. Fixes found meanwhile go to `dev` and are merged into the release branch.
 4. CI on `main` publishes the images, creates the tag `X.Y.Z` (no leading "v" after 4.0.2) and the GitHub release (the changelog section plus install notes, with the hub and remote packages attached), bumps the WS2M Hub app, and resets `dev` to `main` if `dev` has no newer work. If it does, reset by hand once that work is released: `git checkout dev && git reset --hard origin/main && git push --force-with-lease`.
 
 Versions follow [Semantic Versioning](https://semver.org/).
