@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [4.0.3] - 2026-12-22
+
+Fixes the Home Assistant app's automatic Mosquitto setup, and makes MQTT
+connection problems visible in the log. Nothing to do on upgrade, unless you
+pin a `vX.Y.Z` image tag (see below).
+
 ### Changed
 
 - Release tags and Docker image tags no longer start with "v": this release is `4.0.3`, and its images are `ghcr.io/raetha/ws2m-hub:4.0.3` (and `4.0`, `latest`), with no `v4.0.3`. If you pin a `vX.Y.Z` image, switch to `X.Y.Z` (4.0.2 is published under both). Releases up to 4.0.2 keep their `v` tags.
@@ -370,7 +376,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...dev
+[4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/raetha/wyzesense2mqtt/compare/v3.1.0...v4.0.0
