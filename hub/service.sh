@@ -55,9 +55,10 @@ if [ -f "$OPTIONS" ]; then
     # Auto-discover Mosquitto broker app if mqtt_host is not set
     if [ -z "$MQTT_HOST" ] && [ -n "$SUPERVISOR_TOKEN" ]; then
         echo "[ws2m] mqtt_host not set — querying Supervisor for Mosquitto..."
-        MQTT_SVC=$(curl -sf \
-            -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
-            http://supervisor/services/mqtt 2>/dev/null || echo "")
+        # BusyBox wget: the Alpine image has no curl. Its errors stay visible in the log.
+        MQTT_SVC=$(wget -q -T 10 -O - \
+            --header "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+            http://supervisor/services/mqtt) || MQTT_SVC=""
 
         if echo "$MQTT_SVC" | jq -e '.data.host' > /dev/null 2>&1; then
             MQTT_HOST=$(echo "$MQTT_SVC"     | jq -r '.data.host')
@@ -66,7 +67,8 @@ if [ -f "$OPTIONS" ]; then
             MQTT_PASSWORD=$(echo "$MQTT_SVC" | jq -r '.data.password // empty')
             echo "[ws2m] Mosquitto detected — connecting to ${MQTT_HOST}:${MQTT_PORT}"
         else
-            echo "[ws2m] ERROR: mqtt_host is not set and no Mosquitto broker app was found." >&2
+            echo "[ws2m] ERROR: mqtt_host is not set and Supervisor offered no MQTT broker." >&2
+            echo "[ws2m] Install and start the Mosquitto broker app, or set mqtt_host to your broker's address." >&2
             exit 1
         fi
     else

@@ -702,6 +702,40 @@ def test_gateway_connect_sets_callbacks_and_connected_flag():
     mock_client_instance.loop_start.assert_called_once()
 
 
+def test_gateway_connect_logs_an_unreachable_broker_and_keeps_retrying(caplog):
+    import socket
+    import threading
+    import time
+
+    from mqtt import MqttGateway
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    cfg = {
+        "mqtt_host": "127.0.0.1",
+        "mqtt_port": port,
+        "mqtt_username": None,
+        "mqtt_password": None,
+        "mqtt_client_id": "test",
+        "mqtt_clean_session": True,
+        "mqtt_keepalive": 60,
+    }
+    gw = MqttGateway(cfg)
+    thread = threading.Thread(target=gw.connect, args=(MagicMock(), MagicMock(), MagicMock()), daemon=True)
+    with caplog.at_level("WARNING"):
+        thread.start()
+        deadline = time.monotonic() + 5
+        while "Could not reach MQTT broker" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert f"Could not reach MQTT broker 127.0.0.1:{port} (" in caplog.text
+    assert "refused" in caplog.text
+    assert thread.is_alive()
+    gw._client.connected_flag = True
+    thread.join(timeout=2)
+    gw._client.loop_stop()
+
+
 def test_gateway_disconnect_stops_loop_and_disconnects():
     from mqtt import MqttGateway
 

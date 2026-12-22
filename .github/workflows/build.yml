@@ -1,7 +1,8 @@
 name: Build and publish
 # Branches (docs/development.md -> "Branches and releases"): work lands on `dev`, and
 # each release is one squash-merged pull request from `dev` into `main`.
-# Every push and pull request: changelog check, ruff, byte-compile, tests.
+# Every push and pull request: changelog check, ruff, byte-compile, tests; both images built
+# for every platform (not published) and smoke-tested.
 # Push to dev: publishes the test images (ghcr.io/raetha/ws2m-hub and ws2m-remote, tags
 # `dev`, `devel` and `<version>-dev.<run>`) and tells raetha/home-assistant-apps, whose
 # WS2M Hub (devel) app then installs `<version>-dev.<run>`.
@@ -68,8 +69,51 @@ jobs:
       - name: Tests
         run: pytest -q
 
+  # Builds what `images` publishes, so a change that breaks an image can't merge or be published.
+  image-checks:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: hub
+            platforms: linux/amd64,linux/arm64
+          - part: remote
+            platforms: linux/amd64,linux/arm64,linux/arm/v7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for every platform
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.${{ matrix.part }}
+          platforms: ${{ matrix.platforms }}
+          push: false
+          cache-from: type=gha,scope=ws2m-${{ matrix.part }}
+          cache-to: type=gha,scope=ws2m-${{ matrix.part }},mode=max,ignore-error=true
+
+      - name: Load the image for this machine
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.${{ matrix.part }}
+          load: true
+          tags: ws2m-${{ matrix.part }}:test
+
+      - name: Smoke-test it
+        env:
+          PART: ${{ matrix.part }}
+        run: scripts/test_image.sh "$PART" "ws2m-$PART:test"
+
   images:
-    needs: checks
+    needs: [checks, image-checks]
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/dev' || (github.ref == 'refs/heads/main' && needs.checks.outputs.release == 'true'))
@@ -144,7 +188,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,scope=${{ matrix.name }},mode=max
 
   release:
     needs: [checks, images]
@@ -237,7 +280,7 @@ jobs:
   ci:
     name: CI passed
     if: always()
-    needs: [checks]
+    needs: [checks, image-checks]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
