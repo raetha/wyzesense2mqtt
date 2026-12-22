@@ -15,6 +15,6 @@ WORKDIR /app
 VOLUME /app/data
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD test -f /tmp/ws2m_healthy
+    CMD find /tmp/ws2m_healthy -mmin -2 | grep -q .
 
 ENTRYPOINT ["/app/service.sh"]

@@ -1166,7 +1166,8 @@ def test_keypad_pin_count_is_sensor_entity():
     result = _build_keypad_components("KPADKPAD", {}, f"{_TEST_ROOT}/sensor/KPADKPAD")
     comp = result["pin_count"]
     assert comp["platform"] == "sensor"
-    assert comp["entity_category"] == "config"
+    # HA refuses to add a sensor whose category is "config"
+    assert comp["entity_category"] == "diagnostic"
     assert "state_topic" in comp
 
 

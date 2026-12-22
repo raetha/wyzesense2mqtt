@@ -6,10 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+Makes the remote bridge work, and fixes many ways ws2m could stop responding or lose a sensor's settings.
+
+### Fixed
+
+- **Remote bridge: remotes stay connected.** The hub closed each remote's connection right after setting it up, so a remote kept reconnecting and its sensors' events never reached Home Assistant. After a dropped connection a remote's dongle also stayed marked as failed, and its sensors would have been removed as orphans a week later.
+- **Remote bridge: "Remove remote", and turning off the remote listener, no longer remove every other sensor from Home Assistant** until the next restart.
+- **Remote bridge without Docker starts again:** its service script looked for the program where only the Docker image has it.
+- **Remote bridge: a hub with host networking advertises an address remotes can reach** (on Debian it was the machine's own loopback address), and mDNS trouble or a port already in use is reported in the log instead of stopping the hub.
+- **MQTT passwords, user names and client ids made only of digits work,** also with leading zeros. They were read as numbers, and the hub never connected.
+- **Upgrading from 3.x keeps the class (door, window, ...) set in `sensors.yaml`.** It was reset to the default at each sensor's first message.
+- **One malformed packet from a dongle no longer stops that dongle** until ws2m is restarted.
+- **A command or reload that goes wrong no longer stops all later commands.** A `sensors.yaml` with a typo is reported and left alone, and the settings in use are kept; the same goes for `config.yaml` at startup.
+- **Events arrive while pairing.** Pressing **Scan for sensor** held up every message for up to a minute.
+- **A newly paired sensor counts as paired right away.** Until its first event, **Cleanup orphaned sensors** would have removed it. The paired sensors count now also follows pairing and removal.
+- **Keypad: the PIN count appears in Home Assistant,** which had refused it. The alarm panel offers only the modes the keypad has.
+- **Home Assistant's log stays quiet:** each heartbeat of each sensor caused template warnings there.
+- **The container turns unhealthy when ws2m hangs,** as documented, and not only when its dongles fail.
+- After a crash or power cut, sensors aren't shown as unavailable because of an old saved state: it's now saved every hour.
+- Chip temperatures below 0 °C are shown correctly.
+
+### Changed
+
+- An environment variable that is set but empty counts as not set, instead of replacing the default with nothing. An empty `WS2M_DONGLE` still means no local dongle.
+- Messages are only sent when something changes: the hub's health was published again every 5 seconds, and piled up while the broker was away.
+- The documentation is corrected throughout, notably the MQTT topics in the [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md), and explains [test builds](https://github.com/raetha/wyzesense2mqtt/blob/main/README.md#test-builds).
+
+### Security
+
+- Updated PyYAML to 6.0.5, which fixes a way to stall it with a crafted file (CVE-2026-142207).
+- A remote's token file is private from the moment it's created.
+
 ### Internal
 
 - The Docker images run Python 3.15 (was 3.13), and CI tests on it.
-- Updated PyYAML to 6.0.5.
+- End-to-end tests run the real hub and remote against a simulated dongle.
+- Test builds are published only when the images change, and are numbered per version.
+- Tests check the workflows' permissions, pinned actions and gate job.
 
 ## [4.0.3] - 2026-12-22
 

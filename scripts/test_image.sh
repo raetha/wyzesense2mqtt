@@ -2,7 +2,7 @@
 # Smoke-test a built image: scripts/test_image.sh hub|remote <image>
 #
 # hub:    the CLI tools load, and with a Home Assistant app's blank MQTT options the
-#         entry point gets the broker from a stand-in Supervisor.
+#         entry point gets the broker from a stand-in Supervisor; options reach the hub.
 # remote: the relay and its dependencies load.
 set -euo pipefail
 
@@ -72,4 +72,14 @@ start_hub() {
 start_hub good "Mosquitto detected — connecting to core-mosquitto:1883"
 start_hub good "Could not reach MQTT broker core-mosquitto:1883"
 start_hub refused "Supervisor offered no MQTT broker"
+
+# Options that are false or look like a number arrive as they were entered.
+sed -i 's/"mqtt_host": ""/"mqtt_host": "broker"/; s/"mqtt_password": ""/"mqtt_password": "0012"/; s/"hass_discovery": true/"hass_discovery": false/' \
+    "$data/options.json"
+echo 'import config; c = config.load_config()[0]; print(c["mqtt_password"], c["hass_discovery"], c["mqtt_port"])' > "$data/main.py"
+got=$(docker run --rm -v "$data/options.json:/data/options.json:ro" -v "$data/main.py:/app/__main__.py:ro" "$image" | tail -1)
+if [ "$got" != "0012 False 1883" ]; then
+    echo "FAILED: the app's options arrived as: $got" >&2
+    exit 1
+fi
 echo "hub image OK"

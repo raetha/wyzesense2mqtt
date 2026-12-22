@@ -34,10 +34,8 @@ _pkg_root = __file__.rsplit("/cli", 1)[0]
 sys.path.insert(0, _pkg_root)
 # shared/ holds dongle_protocol and device_discovery in a git clone; Docker
 # images and release packages flatten it into the app dir (no-op there).
-import os as _os  # noqa: E402
-
-_shared = _os.path.join(_os.path.dirname(_pkg_root), "shared")
-if _os.path.isdir(_shared):
+_shared = os.path.join(os.path.dirname(_pkg_root), "shared")
+if os.path.isdir(_shared):
     sys.path.insert(0, _shared)
 
 import paho.mqtt.client as mqtt  # noqa: E402
@@ -122,13 +120,13 @@ def _schema_from_topic(topic: str, hass_root: str) -> str:
 def run_cleanup_discovery(apply: bool = False, listen_seconds: int = 5) -> None:
     """Find (and optionally clear) orphaned HA MQTT discovery topics.
 
-    Orphaned topics are those whose MAC is no longer present in any dongle's sensors.yaml –
+    Orphaned topics are those whose MAC is not in sensors.yaml –
     i.e. sensors that were removed by hand rather than via the bridge's remove
     command, leaving retained discovery messages on the broker.
     """
     cfg, _ = load_config(LOGGER)
     if cfg is None:
-        LOGGER.error("Could not load config – is config/config.yaml present and valid?")
+        LOGGER.error("Could not load config – is config.yaml in the data directory, and valid?")
         return
 
     if not cfg["hass_discovery"]:
@@ -191,7 +189,7 @@ def run_cleanup_discovery(apply: bool = False, listen_seconds: int = 5) -> None:
         client.disconnect()
         return
 
-    print(f"Found {len(orphans)} orphaned discovery topic(s) not present in any dongle sensors.yaml:")
+    print(f"Found {len(orphans)} orphaned discovery topic(s) not present in sensors.yaml:")
     for topic, mac, payload in orphans:
         device_name = payload.get("device", {}).get("name", "unknown")
         schema_ver = _schema_from_topic(topic, cfg["hass_topic_root"])
@@ -215,6 +213,7 @@ def run_cleanup_discovery(apply: bool = False, listen_seconds: int = 5) -> None:
         # Also clear any sibling topics from other schema versions not
         # directly returned by the wildcard scan
         clear_sensor_discovery_topics(client, cfg, LOGGER, mac, "unknown", wait=False)
+        clear_sensor_state_topics(client, cfg, LOGGER, mac, "chime", wait=False)
         _publish(client, LOGGER, f"{cfg['self_topic_root']}/{mac}/status", None, wait=False)
         _publish(client, LOGGER, f"{cfg['self_topic_root']}/{mac}", None, wait=False)
 
@@ -242,7 +241,7 @@ def run_remove_dongle(dongle_mac: str, apply: bool = False) -> None:
     """
     cfg, _ = load_config(LOGGER)
     if cfg is None:
-        LOGGER.error("Could not load config – is config/config.yaml present and valid?")
+        LOGGER.error("Could not load config – is config.yaml in the data directory, and valid?")
         return
 
     sensors_config: dict = read_yaml(config_path(SENSORS_CONFIG_FILE), LOGGER) or {}

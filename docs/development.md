@@ -12,9 +12,9 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `shared/` | Code both use (`dongle_protocol.py`, `device_discovery.py`), flat-copied into each image. |
 | `docker/` | `Dockerfile.hub`, `Dockerfile.remote`. |
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
-| `tests/` | pytest suite; hardware tests are marked `dongle`. |
+| `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
 | `tools/` | Capture and fuzzing helpers for protocol work. |
-| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`. |
+| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number). |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
 ## Setup and everyday loop
@@ -35,7 +35,7 @@ Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the i
 | Branch | What goes there | What a push does |
 | --- | --- | --- |
 | `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `hub/config.py` if it isn't tagged yet (`X.Y.Z`; `vX.Y.Z` for 4.0.2 and earlier); resets `dev` to `main`. |
-| `dev` | Work that's been adopted, ready for the next release, and Dependabot's merges. `## [Unreleased]` in `CHANGELOG.md` is kept up to date here. | Publishes the test images and updates the WS2M Hub (devel) app. |
+| `dev` | Work that's been adopted, ready for the next release, and Dependabot's merges. `## [Unreleased]` in `CHANGELOG.md` is kept up to date here. | Publishes the test images and updates the WS2M Hub (devel) app, if anything in the images changed. |
 | `try/<topic>` | Experiments that may be dropped. Branched from `dev`. | Nothing by itself; open a (draft) pull request into `dev` to run CI. |
 
 Day to day:
@@ -70,7 +70,7 @@ Repository settings (owner, one time):
 
 - **Every push and pull request:** `scripts/release_notes.py check` (fails without `[Unreleased]`; for pull requests into `main` and pushes to `main`, also without a dated section for the current version, so an undated release can't merge), ruff check and format, byte-compile, pytest. Both images are built for every platform without publishing them, and `scripts/test_image.sh` runs each one: the hub has to find its broker through a stand-in Supervisor.
 - **`CI passed`:** a gate job that passes only when every check above did; it's the one status check the `main` ruleset requires. Every checkout uses `persist-credentials: false` except sync-dev's, the one job that pushes with git.
-- **Push to `dev`:** builds both images for every platform and pushes the tags `dev`, `devel` (the test tag before the branch rename, kept for existing pulls) and `<version>-dev.<run>`; then sends `ws2m-dev` with that version to raetha/home-assistant-apps.
+- **Push to `dev` that changes the images:** builds both images for every platform and pushes the tags `dev`, `devel` (the test tag before the branch rename, kept for existing pulls) and `<version>-dev.<n>`; then sends `ws2m-dev` with that version to raetha/home-assistant-apps.
 - **Push to `main` with an untagged version:** pushes the images as `X.Y.Z`, `X.Y` and `latest` (releases up to 4.0.2 were also tagged `vX.Y.Z`), creates the tag and GitHub release, sends `ws2m-release` to the app repository.
 - **Every push to `main`:** `sync-dev`.
 
@@ -78,7 +78,7 @@ Secrets are only used on pushes, never on pull requests.
 
 ### Test builds
 
-Every push to `dev` publishes `ghcr.io/raetha/ws2m-hub` and `ghcr.io/raetha/ws2m-remote` as `dev` and `<version>-dev.<run>` (the version is the last release until the release pull request sets the next one). In Home Assistant, install **WS2M Hub (devel)** from raetha/home-assistant-apps: each test build shows up as an update to `<version>-dev.<run>`.
+A push to `dev` that changes `docker/`, `hub/`, `remote/` or `shared/` publishes `ghcr.io/raetha/ws2m-hub` and `ghcr.io/raetha/ws2m-remote` as `dev` and `<version>-dev.<n>`. `scripts/dev_build.py` decides: it compares the push with the commit the current `dev` image was built from, and publishes when in doubt. The version is the expected next one (the next patch while `VERSION` is still a released version) and `<n>` counts that version's test builds. **Actions → Build and publish → Run workflow** on `dev` publishes one regardless. In Home Assistant, install **WS2M Hub (devel)** from raetha/home-assistant-apps: each test build shows up as an update.
 
 ## The Home Assistant apps
 

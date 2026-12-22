@@ -44,7 +44,9 @@ Auth sequence (hub side)
    _MAX_REPLAY_FRAMES — an untrusted connection cannot claim an arbitrarily
    large depth and force the hub to block reading frames that never arrive.
 
-5. Call on_connection(transport) with the assembled RemoteTransport.
+5. Call on_connection(transport) with the assembled RemoteTransport, then
+   wait until it is closed: websockets ends a connection when its handler
+   returns.
 """
 
 import hmac
@@ -148,7 +150,12 @@ class WebSocketListener:
 
     def serve_forever(self) -> None:
         """Block and serve incoming connections; call stop() to shut down."""
-        with websockets.sync.server.serve(self._handle_connection, "0.0.0.0", self._port) as server:
+        try:
+            server = websockets.sync.server.serve(self._handle_connection, "0.0.0.0", self._port)
+        except OSError as exc:
+            self._logger.error(f"Remotes can't connect: could not listen on port {self._port}: {exc}")
+            return
+        with server:
             self._server = server
             self._logger.info(f"WebSocket remote listener started on port {self._port}")
             server.serve_forever()
@@ -180,9 +187,13 @@ class WebSocketListener:
                 svc_type = "_ws2m._tcp.local."
                 svc_name = f"ws2m-hub-{self._hub_id}.{svc_type}"
                 try:
-                    local_ip = socket.gethostbyname(socket.gethostname())
+                    # The address of the interface that reaches the network.  The hostname's own can be
+                    # a loopback address (Debian maps it to 127.0.1.1).  Connecting UDP sends nothing.
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                        probe.connect(("192.0.2.1", 9))
+                        local_ip = probe.getsockname()[0]
                 except OSError:
-                    local_ip = "127.0.0.1"
+                    local_ip = socket.gethostbyname(socket.gethostname())
                 info = _zc.ServiceInfo(
                     svc_type,
                     svc_name,
@@ -190,11 +201,20 @@ class WebSocketListener:
                     port=self._port,
                     properties={"hub_id": self._hub_id, "version": self._hub_version},
                 )
-                self._zeroconf = _zc.Zeroconf()
-                self._zeroconf.register_service(info)
+                zeroconf = _zc.Zeroconf()
+                try:
+                    zeroconf.register_service(info)
+                except Exception:
+                    zeroconf.close()
+                    raise
+                self._zeroconf = zeroconf
                 self._logger.info(f"mDNS advertisement started: ws2m-hub-{self._hub_id}._ws2m._tcp.local.")
             except ImportError:
                 self._logger.warning("zeroconf not installed — mDNS advertisement disabled.")
+            except Exception as exc:
+                self._logger.warning(
+                    f"mDNS advertisement failed ({exc or type(exc).__name__}); remotes need WS2M_HUB_URL set"
+                )
 
     def stop_mdns(self) -> None:
         """Stop mDNS advertisement if active.  No-op if not advertising."""
@@ -223,15 +243,17 @@ class WebSocketListener:
         peer = getattr(ws, "remote_address", "<unknown>")
         self._logger.debug(f"Incoming remote connection from {peer}")
         try:
-            self._authenticate(ws, peer)
+            transport = self._authenticate(ws, peer)
         except Exception as exc:
             self._logger.warning(f"Remote connection from {peer} failed: {exc}")
             try:
                 ws.close()
             except Exception:
                 pass
+            return
+        transport.closed.wait()
 
-    def _authenticate(self, ws, peer) -> None:
+    def _authenticate(self, ws, peer) -> RemoteTransport:
         # Step 1: receive auth message (text JSON)
         raw = ws.recv(timeout=10)
         if not isinstance(raw, str):
@@ -304,8 +326,9 @@ class WebSocketListener:
                 )
             try:
                 token_dir.mkdir(parents=True, exist_ok=True)
-                token_file.write_text(new_token)
+                token_file.touch(mode=0o600)
                 token_file.chmod(0o600)
+                token_file.write_text(new_token)
             except OSError as exc:
                 raise RuntimeError(f"Could not save token for remote {remote_id!r}: {exc}") from exc
 
@@ -353,3 +376,4 @@ class WebSocketListener:
         # Step 5: build transport and hand off
         transport_obj = RemoteTransport(ws, remote_id, dongle_mac, replay_frames)
         self._on_connection(transport_obj)
+        return transport_obj

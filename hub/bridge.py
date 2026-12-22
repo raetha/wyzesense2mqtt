@@ -81,6 +81,7 @@ MQTT topics (v2 schema)
   <self_topic_root>/remote/<uuid>/cleanup_disconnected_dongles     — clear topics/data for failed remote dongles
 """
 
+import functools
 import json
 import logging
 import os
@@ -102,7 +103,6 @@ from device_discovery import find_all_dongle_devices, list_char_devices
 from mqtt import (
     DISCOVERY_SCHEMA_VERSION,
     LOG_LEVEL_OPTIONS,
-    QOS_COMMAND,
     QOS_NUMBER,
     QOS_STATUS,
     RETAIN_NUMBER,
@@ -144,6 +144,10 @@ class RemoteTransport(dongle_protocol.Transport):
     on_health_change via set_health_callback() when the connection is handed
     off.  Hub→remote control frames (restart, set_dongle, set_log_level) are
     sent with the send_* methods.
+
+    ``closed`` is set once the connection is over, whichever side ended it.
+    The listener waits for it: returning from a websockets handler closes the
+    connection.
     """
 
     _log = logging.getLogger("ws2m.transport")
@@ -161,6 +165,7 @@ class RemoteTransport(dongle_protocol.Transport):
         self._dongle_mac = dongle_mac
         self._replay: deque[bytes] = deque(replay_frames)
         self._on_health_change = on_health_change  # Callable[[str, bool], None] | None
+        self.closed = threading.Event()
 
     def set_health_callback(self, on_health_change) -> None:
         """Set the callback invoked on remote_healthy / remote_unhealthy frames."""
@@ -177,7 +182,11 @@ class RemoteTransport(dongle_protocol.Transport):
     def read(self) -> bytes:
         if self._replay:
             return self._replay.popleft()
-        msg = self._ws.recv()
+        try:
+            msg = self._ws.recv()
+        except Exception:
+            self.closed.set()
+            raise
         if isinstance(msg, str):
             self._handle_control(msg)
             return b""
@@ -226,6 +235,7 @@ class RemoteTransport(dongle_protocol.Transport):
         self._ws.send(json.dumps({"type": "set_log_level", "level": level}))
 
     def close(self) -> None:
+        self.closed.set()
         try:
             self._ws.close()
         except Exception:
@@ -259,10 +269,9 @@ class DongleWorker:
 
     Owns:
       - dongle_protocol.Dongle  — USB HID communication
-      - SensorRegistry          — per-dongle sensor config and state
       - MQTT subscriptions scoped to this dongle's topics
 
-    The shared MqttGateway and config are passed in from the parent Bridge.
+    The shared MqttGateway, SensorRegistry and config are passed in from the parent Bridge.
     """
 
     def __init__(
@@ -276,6 +285,7 @@ class DongleWorker:
         transport: dongle_protocol.Transport | None = None,
         remote_id: str | None = None,
         on_ownership_transfer=None,
+        on_sensors_changed=None,
     ):
         self._device_path = device_path or "<remote>"
         self._transport = transport  # pre-built transport for remote dongles; None for local
@@ -289,10 +299,15 @@ class DongleWorker:
         self._registry = registry  # hub-wide shared SensorRegistry
         # Called as (mac, old_owner_mac) when an event transfers ownership here
         self._on_ownership_transfer = on_ownership_transfer
+        # Called with no arguments when sensors are paired, found or removed
+        self._on_sensors_changed = on_sensors_changed
+        # Known before a remote dongle is opened, and while it's being reopened
+        self._known_mac: str | None = getattr(transport, "dongle_mac", None)
         # MACs this dongle reported as paired at last successful list()
         self._paired_macs: list[str] = []
         self._initialized = False
         self._failed = False
+        self._reconnecting = False
         self._stopped = False
 
         # Dongle-MAC-derived topics (set after dongle opens)
@@ -300,21 +315,21 @@ class DongleWorker:
         self._remove_topic = ""
         self._dongle_status_topic = ""
 
-        # Keypad command topics: sensor_mac → topic
-        self._keypad_command_topics: dict[str, str] = {}
         # Keypad PIN capture state: MAC → True when armed for next PIN entry
         self._keypad_pin_capture: dict[str, bool] = {}
-        # Chime command topics that are currently subscribed
-        self._chime_subscribed: set[str] = set()
-        # Sensor config command topics that are currently subscribed
-        self._sensor_config_subscribed: set[str] = set()
         # MACs we've already warned about for auto-add
         self._auto_add_warned: set[str] = set()
+        # Invalid MACs already being removed from the dongle
+        self._invalid_macs: set[str] = set()
+        self._scan_running = threading.Lock()
+        # Events that arrive before the sensors are set up (a remote replays what it buffered)
+        self._early_events: deque = deque(maxlen=100)
+        self._event_lock = threading.Lock()
 
     @property
     def dongle_mac(self) -> str | None:
-        """Return the dongle's MAC address, or None if the dongle is not yet open."""
-        return self._dongle.mac if self._dongle else None
+        """Return the dongle's MAC address, or None if it isn't known yet."""
+        return self._dongle.mac if self._dongle else self._known_mac
 
     @property
     def is_initialized(self) -> bool:
@@ -333,7 +348,7 @@ class DongleWorker:
         """Open dongle, load sensors, publish discovery, subscribe to topics."""
         self._open_dongle()
 
-        mac = self._dongle.mac
+        mac = self._known_mac = self._dongle.mac
 
         cfg = self._config
         self._scan_topic = f"{cfg['self_topic_root']}/dongle/{mac}/scan"
@@ -352,73 +367,55 @@ class DongleWorker:
             )
 
         self._init_sensors()
-
-        self._initialized = True
+        self._accept_events()
         self._logger.info(f"DongleWorker ready — dongle={mac}  sensors={len(self._registry.sensors)}")
         self._gateway.publish(self._dongle_status_topic, "online", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS)
+
+    def _accept_events(self) -> None:
+        """Handle the events that arrived while starting, then new ones as they come."""
+        with self._event_lock:
+            while self._early_events:
+                self._handle_event(self._early_events.popleft())
+            self._initialized = True
+
+    def _open_dongle(self) -> None:
+        if self._transport is not None:
+            # The transport is already authenticated by ws_listener.  A failure closes it, so there
+            # is nothing to retry here: the remote connects again by itself.
+            self._logger.info(
+                f"Opening remote dongle remote_id={self._remote_id!r} dongle_mac={self._transport.dongle_mac!r}"
+            )
+            dongle_protocol._logger = self._logger  # type: ignore[attr-defined]
+            self._dongle = dongle_protocol.Dongle(self._transport, self._on_dongle_event)
+        else:
+            self._open_local_dongle()
+        _kind = "remote" if self._transport is not None else "local"
+        self._logger.info(f"Dongle ready ({_kind}) — MAC: {self._dongle.mac}  VER: {self._dongle.version}")
 
     @retry(
         wait_exponential_multiplier=1000,
         wait_exponential_max=30000,
         retry_on_exception=lambda e: isinstance(e, OSError),
     )
-    def _open_dongle(self) -> None:
-        if self._transport is not None:
-            # Remote dongle via WebSocket — transport already authenticated by ws_listener.
-            # Construct the Dongle directly from the existing RemoteTransport.
-            remote_id = getattr(self._transport, "remote_id", "<unknown>")
-            dongle_mac = getattr(self._transport, "dongle_mac", "<unknown>")
-            self._logger.info(f"Opening remote dongle remote_id={remote_id!r} dongle_mac={dongle_mac!r}")
-            dongle_protocol._logger = self._logger  # type: ignore[attr-defined]
-            self._dongle = dongle_protocol.Dongle(self._transport, self._on_dongle_event)
-        else:
-            self._logger.info(f"Opening dongle at {self._device_path}")
-            try:
-                self._dongle = dongle_protocol.open_dongle(self._device_path, self._on_dongle_event, self._logger)
-            except OSError as err:
-                self._logger.warning(f"Could not open dongle at {self._device_path}: {err} — will retry")
-                raise
-        _kind = "remote" if self._transport is not None else "local"
-        self._logger.info(f"Dongle ready ({_kind}) — MAC: {self._dongle.mac}  VER: {self._dongle.version}")
+    def _open_local_dongle(self) -> None:
+        self._logger.info(f"Opening dongle at {self._device_path}")
+        try:
+            self._dongle = dongle_protocol.open_dongle(self._device_path, self._on_dongle_event, self._logger)
+        except OSError as err:
+            self._logger.warning(f"Could not open dongle at {self._device_path}: {err} — will retry")
+            raise
 
     def _subscribe_dongle_topics(self) -> None:
         """Subscribe to scan/remove command topics for this dongle."""
-        client = self._gateway.client
-        client.subscribe(
-            [
-                (self._scan_topic, QOS_COMMAND),
-                (self._remove_topic, QOS_COMMAND),
-            ]
-        )
-        client.message_callback_add(self._scan_topic, self._on_mqtt_scan)
-        client.message_callback_add(self._remove_topic, self._on_mqtt_remove)
-        self._logger.debug(f"Subscribed to {self._scan_topic} and {self._remove_topic}")
+        self._gateway.subscribe(self._scan_topic, self._on_mqtt_scan)
+        self._gateway.subscribe(self._remove_topic, self._on_mqtt_remove)
 
-    def resubscribe(self) -> None:
-        """Re-subscribe to all MQTT topics after a reconnect.
-
-        Called by Bridge._on_connect when the broker connection is re-established.
-        """
-        if not self._initialized:
-            return
-        self._subscribe_dongle_topics()
-        owned = self._registry.macs_owned_by(self._dongle.mac) if self._dongle else []
-        for mac in owned:
-            if self._registry.sensors.get(mac, {}).get("sensor_type") == "keypad":
-                self._subscribe_keypad_command(mac)
-        for topic in list(self._chime_subscribed):
-            self._gateway.client.subscribe(topic, QOS_COMMAND)
-        for mac in owned:
-            if self._registry.sensors.get(mac, {}).get("sensor_type") == "chime":
-                self._subscribe_chime(mac)
-        for topic in list(self._sensor_config_subscribed):
-            self._gateway.client.subscribe(topic, QOS_COMMAND)
-        for mac in owned:
-            self._subscribe_sensor_config(mac)
-        # Re-publish dongle status
-        self._gateway.publish(
-            self._dongle_status_topic, "online", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS
-        )
+    def republish_status(self) -> None:
+        """Publish the dongle's status again after the broker connection came back."""
+        if self._initialized and not self._failed:
+            self._gateway.publish(
+                self._dongle_status_topic, "online", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS
+            )
 
     # ------------------------------------------------------------------
     # Sensor initialisation
@@ -483,15 +480,8 @@ class DongleWorker:
                 if registry.is_valid_mac(mac):
                     self._publish_sensor_discovery(mac, wait=wait)
 
-        # Subscribe to command topics for the sensors this dongle owns
-        if self._gateway.is_connected:
-            for mac in registry.macs_owned_by(self._dongle.mac):
-                sensor = registry.sensors.get(mac, {})
-                if sensor.get("sensor_type") == "keypad":
-                    self._subscribe_keypad_command(mac)
-                elif sensor.get("sensor_type") == "chime":
-                    self._subscribe_chime(mac)
-                self._subscribe_sensor_config(mac)
+        for mac in registry.macs_owned_by(self._dongle.mac):
+            self._subscribe_sensor(mac)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -508,7 +498,7 @@ class DongleWorker:
         self._gateway.publish_sensor_discovery(
             mac,
             sensor,
-            self._dongle.mac,
+            self.dongle_mac,
             self._hub_id,
             sensor_online=online,
             wait=wait,
@@ -519,24 +509,38 @@ class DongleWorker:
         """Unpair from dongle, clear MQTT topics, remove from registry."""
         try:
             self._dongle.delete(mac)
-        except TimeoutError:
-            self._logger.error(f"Dongle timeout while removing {mac}")
+        except (TimeoutError, AssertionError) as exc:
+            self._logger.error(f"The dongle did not confirm removing {mac}: {exc}")
 
         sensor_type = self._registry.sensors.get(mac, {}).get("sensor_type", "unknown")
         self._gateway.clear_sensor(mac, sensor_type, wait=wait)
         self._registry.delete_sensor(mac)
+        if mac in self._paired_macs:
+            self._paired_macs.remove(mac)
+        self._sensors_changed()
+
+    def _sensors_changed(self) -> None:
+        if self._on_sensors_changed:
+            self._on_sensors_changed()
 
     def _valid_sensor_mac_or_delete(self, mac: str) -> bool:
-        """Return True if *mac* is valid; otherwise unpair it from the dongle."""
+        """Return True if *mac* is valid; otherwise unpair it from the dongle, in the background.
+
+        Events are handled on the dongle's own thread, which has to be free to read the reply.
+        """
         if self._registry.is_valid_mac(mac):
             return True
-        self._logger.warning(f"Invalid MAC detected, removing from dongle: {mac!r}")
+        if mac not in self._invalid_macs:
+            self._invalid_macs.add(mac)
+            self._logger.warning(f"Invalid MAC detected, removing from dongle: {mac!r}")
+            threading.Thread(target=self._delete_invalid_mac, args=(mac,), name="invalid-mac", daemon=True).start()
+        return False
+
+    def _delete_invalid_mac(self, mac: str) -> None:
         try:
             self._dongle.delete(mac)
-            self._gateway.clear_sensor(mac, "unknown")
-        except TimeoutError:
-            self._logger.error("Dongle timeout while removing invalid MAC")
-        return False
+        except Exception as exc:
+            self._logger.error(f"Could not remove invalid MAC {mac!r} from the dongle: {exc or type(exc).__name__}")
 
     def _mac_from_topic(self, topic: str, expected_suffix: str) -> str | None:
         """Extract the sensor MAC from an MQTT topic.
@@ -571,36 +575,65 @@ class DongleWorker:
     # ------------------------------------------------------------------
 
     def _on_mqtt_scan(self, client, userdata, msg) -> None:
-        self._logger.info(f"Scan requested on dongle {self._dongle.mac}: {msg.payload.decode()!r}")
-        result = None
+        self._logger.info(f"Scan requested on dongle {self.dongle_mac}")
+        # Pairing waits up to a minute for a sensor; on this thread it would hold up all MQTT traffic.
+        threading.Thread(target=self._scan, name=f"scan-{self.dongle_mac}", daemon=True).start()
+
+    def _scan(self) -> None:
+        if not self._scan_running.acquire(blocking=False):
+            self._logger.info(f"Scan already running on dongle {self.dongle_mac}")
+            return
         try:
             result = self._dongle.scan()
-        except TimeoutError:
-            self._logger.warning(f"Scan timed out on dongle {self._dongle.mac} — no sensor found")
+        except Exception as exc:
+            self._logger.warning(f"Scan failed on dongle {self.dongle_mac}: {exc or type(exc).__name__}")
+            return
+        finally:
+            self._scan_running.release()
 
-        if result:
-            mac, sensor_type, sensor_version = result
-            self._logger.info(f"Scan found: mac={mac} type={sensor_type} ver={sensor_version}")
-            if self._valid_sensor_mac_or_delete(mac):
-                if mac not in self._registry.sensors:
-                    self._registry.add_sensor(mac, sensor_type, sensor_version)
-                    if self._config["hass_discovery"]:
-                        self._publish_sensor_discovery(mac, wait=False)
-                    self._subscribe_sensor_config(mac)
-                else:
-                    self._logger.debug(f"Scan: sensor {mac} already in registry — no action needed")
-        else:
+        if not result:
             self._logger.info("Scan: no new sensor found")
+            return
+        mac, sensor_type, sensor_version = result
+        self._logger.info(f"Scan found: mac={mac} type={sensor_type} ver={sensor_version}")
+        if not self._valid_sensor_mac_or_delete(mac):
+            return
+        if mac not in self._registry.sensors:
+            self._registry.add_sensor(mac, sensor_type, sensor_version, dongle_mac=self.dongle_mac)
+        else:
+            self._logger.debug(f"Scan: sensor {mac} already in registry")
+            self._registry.set_owner(mac, self.dongle_mac)
+        self._claim_sensor(mac, wait=False)
+
+    def _claim_sensor(self, mac: str, wait: bool = True) -> None:
+        """Announce *mac* as paired to this dongle and route its commands here."""
+        if mac not in self._paired_macs:
+            self._paired_macs.append(mac)
+        if self._config["hass_discovery"]:
+            self._publish_sensor_discovery(mac, wait=wait)
+        self._subscribe_sensor(mac)
+        self._sensors_changed()
 
     def _on_mqtt_remove(self, client, userdata, msg) -> None:
-        mac = msg.payload.decode()
-        self._logger.info(f"Remove requested on dongle {self._dongle.mac}: {mac!r}")
-        if self._valid_sensor_mac_or_delete(mac):
+        mac = msg.payload.decode(errors="replace")
+        self._logger.info(f"Remove requested on dongle {self.dongle_mac}: {mac!r}")
+        if len(mac) != 8:
+            self._logger.warning(f"Not a sensor MAC (8 characters): {mac!r} — ignoring")
+        elif self._valid_sensor_mac_or_delete(mac):
             self._remove_sensor(mac, wait=False)
 
     # ------------------------------------------------------------------
     # Sensor config MQTT (name, device_class, invert_state)
     # ------------------------------------------------------------------
+
+    def _subscribe_sensor(self, mac: str) -> None:
+        """Subscribe to every command topic the sensor's type has."""
+        self._subscribe_sensor_config(mac)
+        sensor_type = self._registry.sensors.get(mac, {}).get("sensor_type")
+        if sensor_type == "keypad":
+            self._subscribe_keypad_command(mac)
+        elif sensor_type == "chime":
+            self._subscribe_chime(mac)
 
     def _subscribe_sensor_config(self, mac: str) -> None:
         """Subscribe to sensor configuration command topics for one sensor."""
@@ -614,11 +647,7 @@ class DongleWorker:
         }
 
         for topic, callback in topics.items():
-            if topic not in self._sensor_config_subscribed:
-                self._sensor_config_subscribed.add(topic)
-                self._gateway.client.subscribe(topic, QOS_COMMAND)
-                self._gateway.client.message_callback_add(topic, callback)
-                self._logger.debug(f"Subscribed to sensor config topic: {topic}")
+            self._gateway.subscribe(topic, callback)
 
     def _on_mqtt_sensor_name(self, client, userdata, msg) -> None:
         """Handle a sensor name update from HA."""
@@ -724,11 +753,7 @@ class DongleWorker:
             f"{mac_topic}/clear_pins": self._on_mqtt_keypad_clear_pins,
         }
         for topic, callback in topics.items():
-            if mac not in self._keypad_command_topics:
-                self._keypad_command_topics[mac] = f"{mac_topic}/set"
-            self._gateway.client.subscribe(topic, QOS_COMMAND)
-            self._gateway.client.message_callback_add(topic, callback)
-            self._logger.debug(f"Subscribed to keypad topic: {topic}")
+            self._gateway.subscribe(topic, callback)
 
     def _on_mqtt_keypad_command(self, client, userdata, msg) -> None:
         """Handle an inbound command from HA / Alarmo on a keypad command topic.
@@ -815,14 +840,9 @@ class DongleWorker:
             f"{mac_topic}/repeat_count/set": self._on_mqtt_chime_number,
         }
 
-        for topic, callback in topics.items():
-            if topic not in self._chime_subscribed:
-                self._chime_subscribed.add(topic)
-            self._gateway.client.subscribe(topic, QOS_COMMAND)
-            self._gateway.client.message_callback_add(topic, callback)
-            self._logger.debug(f"Subscribed to chime topic: {topic}")
-
-        self._publish_chime_number_states(mac)
+        new = [self._gateway.subscribe(topic, callback) for topic, callback in topics.items()]
+        if any(new):
+            self._publish_chime_number_states(mac)
 
     def _publish_chime_number_states(self, mac: str) -> None:
         """Publish current ring_id / volume / repeat_count to HA number state topics."""
@@ -895,12 +915,14 @@ class DongleWorker:
         elif param in ("volume", "repeat_count"):
             value = max(1, min(9, value))
 
-        sensor_cfg = self._registry.sensors.get(mac, {})
+        if mac not in self._registry.sensors:
+            return
+        sensor_cfg = self._registry.sensors[mac]
         if sensor_cfg.get(param) == value:
             return
 
         self._logger.info(f"Chime {mac}: {param} → {value}")
-        self._registry.sensors.setdefault(mac, {})[param] = value
+        sensor_cfg[param] = value
         self._registry.save_sensors()
         self._gateway.publish(
             f"{cfg['self_topic_root']}/sensor/{mac}/{param}",
@@ -915,10 +937,14 @@ class DongleWorker:
     # ------------------------------------------------------------------
 
     def _on_dongle_event(self, dongle, event) -> None:
-        """Handle a sensor event from the dongle worker thread."""
-        if not self._initialized:
-            return
+        """Receive a sensor event on the dongle's own thread."""
+        with self._event_lock:
+            if self._initialized:
+                self._handle_event(event)
+            else:
+                self._early_events.append(event)
 
+    def _handle_event(self, event) -> None:
         if isinstance(event, str):
             self._logger.warning(f"Dongle message: {event}")
             return
@@ -933,47 +959,32 @@ class DongleWorker:
 
         # Auto-add unseen sensor
         if event.mac not in registry.sensors:
-            registry.add_sensor(
-                event.mac,
-                event.sensor_type if hasattr(event, "sensor_type") else None,
-                dongle_mac=self._dongle.mac,
-            )
-            if event.mac not in self._paired_macs:
-                self._paired_macs.append(event.mac)
-            if cfg["hass_discovery"]:
-                self._publish_sensor_discovery(event.mac)
-            self._subscribe_sensor_config(event.mac)
+            registry.add_sensor(event.mac, getattr(event, "sensor_type", None), dongle_mac=self.dongle_mac)
+            self._claim_sensor(event.mac)
             if event.mac not in self._auto_add_warned:
                 self._logger.warning(
                     f"Auto-added unconfigured sensor {event.mac} — update sensors.yaml and reload to set name/type"
                 )
                 self._auto_add_warned.add(event.mac)
         else:
+            changed = hasattr(event, "sensor_type") and registry.update_sensor_type(event.mac, event.sensor_type)
+            if changed:
+                self._logger.info(f"Sensor {event.mac} is a {event.sensor_type}")
             # Ownership handoff: an event for a known sensor arriving via this
             # dongle means the sensor is actually paired here now — its config
             # follows it; only the dongle link and HA device chain change.
             owner = registry.owner_of(event.mac)
-            if owner != self._dongle.mac:
+            if owner != self.dongle_mac:
                 _name = registry.sensors.get(event.mac, {}).get("name", "")
                 _label = f" ({_name})" if _name else ""
                 if owner:
-                    self._logger.info(f"Sensor {event.mac}{_label} moved from dongle {owner} to {self._dongle.mac}")
-                registry.set_owner(event.mac, self._dongle.mac)
+                    self._logger.info(f"Sensor {event.mac}{_label} moved from dongle {owner} to {self.dongle_mac}")
+                registry.set_owner(event.mac, self.dongle_mac)
                 if owner and self._on_ownership_transfer:
                     # Ask Bridge to drop the stale NVRAM pairing on the old dongle
                     self._on_ownership_transfer(event.mac, owner)
-                if event.mac not in self._paired_macs:
-                    self._paired_macs.append(event.mac)
-                if cfg["hass_discovery"]:
-                    self._publish_sensor_discovery(event.mac)
-                # Take over the sensor's command topic callbacks
-                self._subscribe_sensor_config(event.mac)
-            if hasattr(event, "sensor_type"):
-                changed = registry.update_sensor_type(event.mac, event.sensor_type)
-                if changed:
-                    self._logger.warning(f"Sensor type changed for {event.mac}")
-                    if cfg["hass_discovery"]:
-                        self._publish_sensor_discovery(event.mac)
+            if changed or owner != self.dongle_mac:
+                self._claim_sensor(event.mac)
 
         # Track probe_available for leak sensors; re-publish discovery when it changes.
         if hasattr(event, "probe_available"):
@@ -981,12 +992,6 @@ class DongleWorker:
             registry.state[event.mac]["probe_available"] = event.probe_available
             if prev != event.probe_available and cfg["hass_discovery"]:
                 self._publish_sensor_discovery(event.mac)
-
-        # Ensure keypad/chime topics are subscribed on first event
-        if getattr(event, "sensor_type", None) == "keypad":
-            self._subscribe_keypad_command(event.mac)
-        if getattr(event, "sensor_type", None) == "chime":
-            self._subscribe_chime(event.mac)
 
         # Update last_seen and flip online flag
         registry.state[event.mac]["last_seen"] = event.timestamp
@@ -1109,65 +1114,58 @@ class DongleWorker:
     # Per-loop operations (called from Bridge.run)
     # ------------------------------------------------------------------
 
-    def check_health(self) -> None:
+    def check_health(self) -> bool:
         """Check dongle error state; mark worker failed on hardware error.
 
-        Does not raise — failure is recorded on ``self._failed`` so Bridge.run
+        Returns True when the failure is new.  Does not raise, so Bridge.run
         can decide how to respond based on the full worker picture.
         """
-        if self._failed:
-            return
+        dongle = self._dongle
+        if self._failed or self._reconnecting or dongle is None:
+            return False
         try:
-            self._dongle.check_error()
+            dongle.check_error()
+            return False
         except Exception as exc:
             self._failed = True
-            _name = f" ({self._dongle.mac})" if self._dongle and self._dongle.mac else ""
-            self._logger.error(
-                f"Dongle{_name} at {self._device_path} has failed and will no longer be polled: {exc}",
-                exc_info=True,
+            if self._remote_id:
+                self._logger.warning(f"Lost the connection to remote dongle {self.dongle_mac}: {exc}")
+                # Ends the connection if the remote's side is still open, so that it connects again.
+                dongle.stop()
+            else:
+                self._logger.error(
+                    f"Dongle ({self.dongle_mac}) at {self._device_path} has failed and will no longer be polled: {exc}",
+                    exc_info=True,
+                )
+        self._publish_offline()
+        return True
+
+    def _publish_offline(self) -> None:
+        """Best effort: publish the dongle and its sensors offline."""
+        try:
+            self._gateway.publish(
+                self._dongle_status_topic, "offline", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS
             )
-            cfg = self._config
-            # Best-effort: publish dongle, remote device, and sensors offline.
-            try:
-                if self._gateway and self._dongle_status_topic:
+            for mac in self._registry.macs_owned_by(self.dongle_mac):
+                state = self._registry.state[mac]
+                if state.get("online"):
                     self._gateway.publish(
-                        self._dongle_status_topic,
+                        f"{self._config['self_topic_root']}/sensor/{mac}/status",
                         "offline",
                         is_json=False,
                         qos=QOS_STATUS,
                         retain=RETAIN_STATUS,
                     )
-                if self._gateway and self._remote_id:
-                    self._gateway.publish(
-                        f"{cfg['self_topic_root']}/remote/{self._remote_id}/status",
-                        "offline",
-                        is_json=False,
-                        qos=QOS_STATUS,
-                        retain=RETAIN_STATUS,
-                    )
-                if self._gateway and self._registry:
-                    own_mac = self._dongle.mac if self._dongle else None
-                    for mac, state in list(self._registry.state.items()):
-                        if state.get("dongle") == own_mac and state.get("online"):
-                            self._gateway.publish(
-                                f"{cfg['self_topic_root']}/sensor/{mac}/status",
-                                "offline",
-                                is_json=False,
-                                qos=QOS_STATUS,
-                                retain=RETAIN_STATUS,
-                            )
-                            state["online"] = False
-                    self._registry.save_state()
-            except Exception:
-                self._logger.debug("Failed to publish offline status during dongle failure", exc_info=True)
+                    state["online"] = False
+            self._registry.save_state()
+        except Exception:
+            self._logger.debug("Failed to publish offline status during dongle failure", exc_info=True)
 
     def check_sensor_availability(self) -> None:
         """Mark this dongle's sensors offline when last_seen exceeds their timeout."""
         now = time.time()
-        own_mac = self._dongle.mac if self._dongle else None
-        for mac, state in list(self._registry.state.items()):
-            if state.get("dongle") != own_mac:
-                continue
+        for mac in self._registry.macs_owned_by(self.dongle_mac):
+            state = self._registry.state.get(mac, {})
             if not state.get("online"):
                 continue
             sensor = self._registry.sensors.get(mac, {})
@@ -1194,19 +1192,25 @@ class DongleWorker:
         the relay for this dongle MAC sends a new auth message.
         """
         self._logger.info(f"Reconnecting remote dongle {self.dongle_mac} via new transport")
-        if self._dongle:
-            self._dongle.stop()
-            self._dongle = None
-        self._transport = transport
+        self._reconnecting = True
+        self._initialized = False
         try:
+            if self._dongle:
+                self._dongle.stop()
+            self._transport = transport
             self._open_dongle()
             self._init_sensors(wait=False)
+            self._failed = False
             self._gateway.publish(
                 self._dongle_status_topic, "online", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS
             )
-        except Exception:
-            self._logger.error(f"Failed to reconnect remote dongle {self.dongle_mac}", exc_info=True)
+            self._accept_events()
+        except Exception as exc:
+            transport.close()
             self._failed = True
+            self._logger.error(f"Failed to reconnect remote dongle {self.dongle_mac}: {exc or type(exc).__name__}")
+        finally:
+            self._reconnecting = False
 
     def forget_stale_pairing(self, mac: str) -> None:
         """Remove *mac* from this dongle's NVRAM after ownership moved elsewhere.
@@ -1276,6 +1280,11 @@ class Bridge:
         # remote's health entity shows degraded while its set is non-empty.
         self._remote_unhealthy_dongles: dict[str, set[str]] = {}
         self._workers_lock = threading.Lock()
+        # Remote connections are set up one at a time: a reconnect must find the worker it replaces
+        self._remote_setup_lock = threading.Lock()
+        # Most recent connection of each remote, for its restart and settings commands
+        self._remote_transports: dict[str, RemoteTransport] = {}
+        self._hub_health: str | None = None
         self._ws_listener = None
         self._ws_listener_thread: threading.Thread | None = None
 
@@ -1360,6 +1369,7 @@ class Bridge:
                 self._logger,
                 self._registry,
                 on_ownership_transfer=self._on_ownership_transfer,
+                on_sensors_changed=self._publish_hub_counts,
             )
             worker.start()
             with self._workers_lock:
@@ -1497,10 +1507,8 @@ class Bridge:
         mac = transport.dongle_mac
         remote_id = transport.remote_id
 
-        # Wire the remote's health frames (remote_healthy / remote_unhealthy)
-        # to the hub's remote/<uuid>/health publisher.  The listener constructs
-        # the transport without callbacks; this covers both the new-worker and
-        # reconnect paths.
+        # The listener constructs the transport without callbacks; this covers
+        # both the new-worker and reconnect paths.
         transport.set_health_callback(self._on_remote_health_change)
 
         # A fresh authenticated connection proves this dongle is working —
@@ -1511,89 +1519,67 @@ class Bridge:
 
         # Publish / refresh remote device discovery
         cfg = self._config
+        self._publish_remote_status(remote_id, "online")
         if cfg.get("hass_discovery"):
-            remote_status_topic = f"{cfg['self_topic_root']}/remote/{remote_id}/status"
-            self._gateway.publish(remote_status_topic, "online", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS)
             self._gateway.publish_remote_discovery(remote_id, self._hub_id)
 
-        # Subscribe to remote command topics (restart + remove + cleanup + dongle + log_level)
-        self._subscribe_remote_restart(remote_id, transport)
-        self._subscribe_remote_remove(remote_id)
-        self._subscribe_remote_cleanup(remote_id)
-        self._subscribe_remote_dongle(remote_id, transport)
-        self._subscribe_remote_log_level(remote_id, transport)
+        self._remote_transports[remote_id] = transport
+        self._subscribe_remote(remote_id)
 
-        with self._workers_lock:
-            for worker in self._workers:
-                if worker.dongle_mac == mac:
-                    self._logger.info(f"Remote reconnected for dongle {mac} — handing off new transport")
-                    worker.reconnect_remote(transport)
+        with self._remote_setup_lock:
+            with self._workers_lock:
+                worker = next((w for w in self._workers if w.dongle_mac == mac), None)
+            if worker is not None:
+                self._logger.info(f"Remote reconnected for dongle {mac} — handing off new transport")
+                worker.reconnect_remote(transport)
+            else:
+                self._logger.info(f"New remote dongle {mac} connecting via remote {remote_id!r}")
+                worker = DongleWorker(
+                    None,
+                    self._gateway,
+                    self._config,
+                    self._hub_id,
+                    self._logger,
+                    self._registry,
+                    transport=transport,
+                    remote_id=remote_id,
+                    on_ownership_transfer=self._on_ownership_transfer,
+                    on_sensors_changed=self._publish_hub_counts,
+                )
+                try:
+                    worker.start()
+                except Exception as exc:
+                    transport.close()
+                    self._logger.error(f"Failed to start remote dongle {mac}: {exc or type(exc).__name__}")
                     return
-        # New dongle from remote
-        self._logger.info(f"New remote dongle {mac} connecting via remote {remote_id!r}")
-        worker = DongleWorker(
-            None,
-            self._gateway,
-            self._config,
-            self._hub_id,
-            self._logger,
-            self._registry,
-            transport=transport,
-            remote_id=remote_id,
-            on_ownership_transfer=self._on_ownership_transfer,
-        )
-        try:
-            worker.start()
-        except Exception:
-            self._logger.error(f"Failed to start DongleWorker for remote dongle {mac}", exc_info=True)
-            return
-        with self._workers_lock:
-            self._workers.append(worker)
+                with self._workers_lock:
+                    self._workers.append(worker)
         self._publish_hub_counts()
         self._publish_remote_dongle_count(remote_id)
+
+    def _publish_remote_status(self, remote_id: str, status: str) -> None:
+        self._gateway.publish(
+            f"{self._config['self_topic_root']}/remote/{remote_id}/status",
+            status,
+            is_json=False,
+            wait=False,
+            qos=QOS_STATUS,
+            retain=RETAIN_STATUS,
+        )
 
     def _connect_mqtt(self) -> None:
         self._gateway = MqttGateway(self._config, self._logger)
 
         def _on_connect(client, userdata, flags, reason_code, properties):
             if reason_code == 0:
-                # Subscribe to service-level topics
-                client.subscribe(self._reload_topic, QOS_COMMAND)
-                client.message_callback_add(self._reload_topic, self._on_mqtt_reload)
-                client.subscribe(self._log_level_set_topic, QOS_COMMAND)
-                client.message_callback_add(self._log_level_set_topic, self._on_mqtt_log_level)
-                client.subscribe(self._cleanup_removed_dongles_topic, QOS_COMMAND)
-                client.message_callback_add(self._cleanup_removed_dongles_topic, self._on_mqtt_cleanup_removed_dongles)
-                client.subscribe(self._cleanup_orphaned_sensors_topic, QOS_COMMAND)
-                client.message_callback_add(
-                    self._cleanup_orphaned_sensors_topic, self._on_mqtt_cleanup_orphaned_sensors
-                )
-                client.subscribe(self._remote_pair_topic, QOS_COMMAND)
-                client.message_callback_add(self._remote_pair_topic, self._on_mqtt_remote_pair)
-                client.subscribe(self._hub_restart_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_restart_topic, self._on_mqtt_hub_restart)
-                client.subscribe(self._hub_dongle_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_dongle_topic, self._on_mqtt_hub_dongle)
-                client.subscribe(self._hub_ws_port_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_ws_port_topic, self._on_mqtt_hub_ws_port)
-                client.subscribe(self._hub_remote_pairing_timeout_topic, QOS_COMMAND)
-                client.message_callback_add(
-                    self._hub_remote_pairing_timeout_topic,
-                    self._on_mqtt_hub_remote_pairing_timeout,
-                )
-                client.subscribe(self._hub_orphan_retention_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_orphan_retention_topic, self._on_mqtt_hub_orphan_retention)
-                client.subscribe(self._hub_mdns_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_mdns_topic, self._on_mqtt_hub_mdns)
-                client.subscribe(self._hub_ws_enabled_topic, QOS_COMMAND)
-                client.message_callback_add(self._hub_ws_enabled_topic, self._on_mqtt_hub_ws_enabled)
-                # Re-subscribe all worker topics (covers reconnect case)
+                self._gateway.resubscribe()
                 with self._workers_lock:
                     workers_now = list(self._workers)
                 for worker in workers_now:
-                    worker.resubscribe()
-                # Re-publish hub config state on reconnect
+                    worker.republish_status()
                 self._publish_hub_config_state()
+                if self._hub_health:
+                    self._publish_hub_health(self._hub_health)
                 client.connected_flag = True
                 host = self._config["mqtt_host"]
                 port = self._config["mqtt_port"]
@@ -1603,18 +1589,6 @@ class Bridge:
                 self._logger.warning(f"MQTT connection failed: {reason_code}")
 
         def _on_disconnect(client, userdata, flags, reason_code, properties):
-            client.message_callback_remove(self._reload_topic)
-            client.message_callback_remove(self._log_level_set_topic)
-            client.message_callback_remove(self._cleanup_removed_dongles_topic)
-            client.message_callback_remove(self._cleanup_orphaned_sensors_topic)
-            client.message_callback_remove(self._remote_pair_topic)
-            client.message_callback_remove(self._hub_restart_topic)
-            client.message_callback_remove(self._hub_dongle_topic)
-            client.message_callback_remove(self._hub_ws_port_topic)
-            client.message_callback_remove(self._hub_remote_pairing_timeout_topic)
-            client.message_callback_remove(self._hub_orphan_retention_topic)
-            client.message_callback_remove(self._hub_mdns_topic)
-            client.message_callback_remove(self._hub_ws_enabled_topic)
             client.connected_flag = False
             self._logger.info(f"Disconnected from MQTT broker (reason: {reason_code})")
 
@@ -1622,6 +1596,21 @@ class Bridge:
             self._logger.warning(f"Unhandled MQTT message on {msg.topic!r}: {msg.payload!r}")
 
         self._gateway.connect(_on_connect, _on_disconnect, _on_message)
+        for topic, callback in (
+            (self._reload_topic, self._on_mqtt_reload),
+            (self._log_level_set_topic, self._on_mqtt_log_level),
+            (self._cleanup_removed_dongles_topic, self._on_mqtt_cleanup_removed_dongles),
+            (self._cleanup_orphaned_sensors_topic, self._on_mqtt_cleanup_orphaned_sensors),
+            (self._remote_pair_topic, self._on_mqtt_remote_pair),
+            (self._hub_restart_topic, self._on_mqtt_hub_restart),
+            (self._hub_dongle_topic, self._on_mqtt_hub_dongle),
+            (self._hub_ws_port_topic, self._on_mqtt_hub_ws_port),
+            (self._hub_remote_pairing_timeout_topic, self._on_mqtt_hub_remote_pairing_timeout),
+            (self._hub_orphan_retention_topic, self._on_mqtt_hub_orphan_retention),
+            (self._hub_mdns_topic, self._on_mqtt_hub_mdns),
+            (self._hub_ws_enabled_topic, self._on_mqtt_hub_ws_enabled),
+        ):
+            self._gateway.subscribe(topic, callback)
 
     def _on_ownership_transfer(self, mac: str, old_owner_mac: str) -> None:
         """A sensor's ownership just moved away from *old_owner_mac*.
@@ -1690,15 +1679,18 @@ class Bridge:
         """
         local_workers = [w for w in workers if w._remote_id is None]
         if local_workers and all(w.failed for w in local_workers):
+            state = "degraded"
             _mark_unhealthy()
-            self._publish_hub_health("degraded")
         else:
-            # Heartbeat — also catches a hung process via HEALTHCHECK.
+            # Heartbeat: the HEALTHCHECK looks at the file's age, so a hung loop shows too.
+            state = "healthy"
             _mark_healthy()
-            self._publish_hub_health("healthy")
+        if state != self._hub_health:
+            self._publish_hub_health(state)
 
     def _publish_hub_health(self, state: str) -> None:
         """Publish hub health state to <self_topic_root>/hub/<hub_id>/health (retained)."""
+        self._hub_health = state
         if self._gateway and self._config and self._hub_id:
             cfg = self._config
             self._gateway.publish(
@@ -1776,82 +1768,79 @@ class Bridge:
         self._logger.warning("Restart requested via MQTT — signalling main thread")
         self._restart_requested.set()
 
-    def _on_mqtt_remote_restart(self, remote_id: str, transport: RemoteTransport):
-        """Return an MQTT callback that forwards a restart command to the named remote."""
+    def _subscribe_remote(self, remote_id: str) -> None:
+        """Subscribe to every command topic of one remote."""
+        root = f"{self._config['self_topic_root']}/remote/{remote_id}"
+        for subtopic, handler in (
+            ("restart/set", self._on_mqtt_remote_restart),
+            ("remove", self._on_mqtt_remote_remove),
+            ("cleanup_disconnected_dongles", self._on_mqtt_remote_cleanup_disconnected_dongles),
+            ("dongle/set", self._on_mqtt_remote_dongle),
+            ("log_level/set", self._on_mqtt_remote_log_level),
+        ):
+            self._gateway.subscribe(f"{root}/{subtopic}", functools.partial(handler, remote_id))
 
-        def _handler(client, userdata, msg) -> None:
-            self._logger.warning(f"Forwarding restart request to remote {remote_id}")
+    def _on_mqtt_remote_restart(self, remote_id: str, client, userdata, msg) -> None:
+        self._logger.warning(f"Forwarding restart request to remote {remote_id}")
+        self._send_to_remote(remote_id, "restart", lambda transport: transport.send_restart())
+
+    def _on_mqtt_remote_remove(self, remote_id: str, client, userdata, msg) -> None:
+        self._logger.info(f"Remove requested for remote {remote_id}")
+        self._remote_unhealthy_dongles.pop(remote_id, None)
+        self._remove_remote_chain(remote_id)
+
+    def _on_mqtt_remote_cleanup_disconnected_dongles(self, remote_id: str, client, userdata, msg) -> None:
+        self._logger.info(f"Cleanup disconnected dongles requested for remote {remote_id}")
+        self._remote_cleanup_disconnected_dongles(remote_id)
+
+    def _on_mqtt_remote_dongle(self, remote_id: str, client, userdata, msg) -> None:
+        value = msg.payload.decode(errors="replace").strip()
+        self._logger.info(f"Forwarding dongle config {value!r} to remote {remote_id} — effective after remote restart")
+        if self._send_to_remote(remote_id, "dongle config", lambda transport: transport.send_dongle(value)):
+            self._publish_remote_setting(remote_id, "dongle", value)
+
+    def _on_mqtt_remote_log_level(self, remote_id: str, client, userdata, msg) -> None:
+        level = msg.payload.decode(errors="replace").strip().upper()
+        if level not in LOG_LEVEL_OPTIONS:
+            self._logger.warning(f"Invalid log level {level!r} for remote {remote_id} — ignoring")
+            return
+        self._logger.info(f"Forwarding log level {level!r} to remote {remote_id}")
+        if self._send_to_remote(remote_id, "log level", lambda transport: transport.send_log_level(level)):
+            self._publish_remote_setting(remote_id, "log_level", level)
+
+    def _send_to_remote(self, remote_id: str, what: str, send) -> bool:
+        """Send a control frame over any connection the remote still has. Returns False if none took it."""
+        with self._workers_lock:
+            transports = [w._transport for w in self._workers if w._remote_id == remote_id and not w.failed]
+        latest = self._remote_transports.get(remote_id)
+        for transport in dict.fromkeys([latest, *transports]):
+            if transport is None:
+                continue
             try:
-                transport.send_restart()
+                send(transport)
+                return True
             except Exception as exc:
-                self._logger.error(f"Failed to send restart to remote {remote_id}: {exc}")
+                self._logger.debug(f"Could not send {what} to remote {remote_id}: {exc}")
+        self._logger.error(f"Failed to send {what} to remote {remote_id}: not connected")
+        return False
 
-        return _handler
-
-    def _subscribe_remote_restart(self, remote_id: str, transport: RemoteTransport) -> None:
-        """Subscribe to the remote restart command topic for this remote."""
-        if not (self._gateway and self._config):
-            return
-        cfg = self._config
-        restart_topic = f"{cfg['self_topic_root']}/remote/{remote_id}/restart/set"
-        try:
-            client = self._gateway.client
-            client.subscribe(restart_topic, QOS_COMMAND)
-            client.message_callback_add(restart_topic, self._on_mqtt_remote_restart(remote_id, transport))
-        except Exception as exc:
-            self._logger.error(f"Failed to subscribe to remote restart topic for {remote_id}: {exc}")
-
-    def _subscribe_remote_remove(self, remote_id: str) -> None:
-        """Subscribe to the remote remove command topic for this remote."""
-        if not (self._gateway and self._config):
-            return
-        cfg = self._config
-        remove_topic = f"{cfg['self_topic_root']}/remote/{remote_id}/remove"
-        try:
-            client = self._gateway.client
-            client.subscribe(remove_topic, QOS_COMMAND)
-            client.message_callback_add(remove_topic, self._on_mqtt_remote_remove(remote_id))
-        except Exception as exc:
-            self._logger.error(f"Failed to subscribe to remote remove topic for {remote_id}: {exc}")
-
-    def _on_mqtt_remote_remove(self, remote_id: str):
-        """Return an MQTT callback that removes a remote and its full sensor/dongle chain."""
-
-        def _handler(client, userdata, msg) -> None:
-            self._logger.info(f"Remove requested for remote {remote_id}")
-            self._remote_unhealthy_dongles.pop(remote_id, None)
-            self._remove_remote_chain(remote_id)
-
-        return _handler
-
-    def _subscribe_remote_cleanup(self, remote_id: str) -> None:
-        """Subscribe to the remote cleanup_disconnected_dongles command topic."""
-        if not (self._gateway and self._config):
-            return
-        cfg = self._config
-        cleanup_topic = f"{cfg['self_topic_root']}/remote/{remote_id}/cleanup_disconnected_dongles"
-        try:
-            client = self._gateway.client
-            client.subscribe(cleanup_topic, QOS_COMMAND)
-            client.message_callback_add(cleanup_topic, self._on_mqtt_remote_cleanup_disconnected_dongles(remote_id))
-        except Exception as exc:
-            self._logger.error(f"Failed to subscribe to remote cleanup topic for {remote_id}: {exc}")
-
-    def _on_mqtt_remote_cleanup_disconnected_dongles(self, remote_id: str):
-        """Return an MQTT callback that cleans up failed/disconnected dongles for a remote."""
-
-        def _handler(client, userdata, msg) -> None:
-            self._logger.info(f"Cleanup disconnected dongles requested for remote {remote_id}")
-            self._remote_cleanup_disconnected_dongles(remote_id)
-
-        return _handler
+    def _publish_remote_setting(self, remote_id: str, name: str, value: str) -> None:
+        """Echo a setting the remote was sent, so its entity in HA shows it."""
+        self._gateway.publish(
+            f"{self._config['self_topic_root']}/remote/{remote_id}/{name}",
+            value,
+            is_json=False,
+            wait=False,
+            qos=QOS_NUMBER,
+            retain=RETAIN_NUMBER,
+        )
 
     def _remote_cleanup_disconnected_dongles(self, remote_id: str) -> None:
         """Clear topics and data for failed or stopped workers belonging to the given remote.
 
         Finds all DongleWorkers for this remote that have failed or been stopped,
-        walks sensor → dongle for each, clears MQTT topics, deletes data directories,
-        and removes those workers from self._workers.
+        walks sensor → dongle for each, clears MQTT topics, deletes the sensors
+        from the registry, and removes those workers from self._workers.
 
         Active (healthy, running) workers for this remote are untouched.
         """
@@ -1888,87 +1877,6 @@ class Bridge:
         self._publish_remote_dongle_count(remote_id)
         self._logger.info(f"Cleanup remote {remote_id}: complete")
 
-    def _subscribe_remote_dongle(self, remote_id: str, transport: RemoteTransport) -> None:
-        """Subscribe to the remote dongle config command topic for this remote."""
-        if not (self._gateway and self._config):
-            return
-        cfg = self._config
-        topic = f"{cfg['self_topic_root']}/remote/{remote_id}/dongle/set"
-        try:
-            client = self._gateway.client
-            client.subscribe(topic, QOS_COMMAND)
-            client.message_callback_add(topic, self._on_mqtt_remote_dongle(remote_id, transport))
-        except Exception as exc:
-            self._logger.error(f"Failed to subscribe to remote dongle topic for {remote_id}: {exc}")
-
-    def _on_mqtt_remote_dongle(self, remote_id: str, transport: RemoteTransport):
-        """Return an MQTT callback that forwards a dongle path update to the named remote."""
-
-        def _handler(client, userdata, msg) -> None:
-            value = msg.payload.decode(errors="replace").strip()
-            self._logger.info(
-                f"Forwarding dongle config {value!r} to remote {remote_id} — effective after remote restart"
-            )
-            try:
-                transport.send_dongle(value)
-            except Exception as exc:
-                self._logger.error(f"Failed to send dongle config to remote {remote_id}: {exc}")
-            # Echo state back so HA entity stays in sync
-            if self._gateway and self._config:
-                cfg = self._config
-                self._gateway.publish(
-                    f"{cfg['self_topic_root']}/remote/{remote_id}/dongle",
-                    value,
-                    is_json=False,
-                    wait=False,
-                    qos=QOS_NUMBER,
-                    retain=RETAIN_NUMBER,
-                )
-
-        return _handler
-
-    def _subscribe_remote_log_level(self, remote_id: str, transport: RemoteTransport) -> None:
-        """Subscribe to the remote log level command topic for this remote."""
-        if not (self._gateway and self._config):
-            return
-        cfg = self._config
-        topic = f"{cfg['self_topic_root']}/remote/{remote_id}/log_level/set"
-        try:
-            client = self._gateway.client
-            client.subscribe(topic, QOS_COMMAND)
-            client.message_callback_add(topic, self._on_mqtt_remote_log_level(remote_id, transport))
-        except Exception as exc:
-            self._logger.error(f"Failed to subscribe to remote log level topic for {remote_id}: {exc}")
-
-    def _on_mqtt_remote_log_level(self, remote_id: str, transport: RemoteTransport):
-        """Return an MQTT callback that forwards a log level change to the named remote."""
-
-        def _handler(client, userdata, msg) -> None:
-            from mqtt import LOG_LEVEL_OPTIONS
-
-            level = msg.payload.decode(errors="replace").strip().upper()
-            if level not in LOG_LEVEL_OPTIONS:
-                self._logger.warning(f"Invalid log level {level!r} for remote {remote_id} — ignoring")
-                return
-            self._logger.info(f"Forwarding log level {level!r} to remote {remote_id}")
-            try:
-                transport.send_log_level(level)
-            except Exception as exc:
-                self._logger.error(f"Failed to send log level to remote {remote_id}: {exc}")
-            # Echo state back so HA select stays in sync
-            if self._gateway and self._config:
-                cfg = self._config
-                self._gateway.publish(
-                    f"{cfg['self_topic_root']}/remote/{remote_id}/log_level",
-                    level,
-                    is_json=False,
-                    wait=False,
-                    qos=QOS_NUMBER,
-                    retain=RETAIN_NUMBER,
-                )
-
-        return _handler
-
     def _remove_remote_chain(self, remote_id: str) -> None:
         """Clear all MQTT topics, stop all workers, and delete the token for the given remote.
 
@@ -1987,10 +1895,11 @@ class Bridge:
         else:
             for worker in remote_workers:
                 dongle_mac = worker.dongle_mac
-                # Clear all sensors on this dongle
-                if worker._registry:
-                    for sensor_mac, sensor in list(worker._registry.sensors.items()):
-                        sensor_type = sensor.get("sensor_type", "unknown")
+                # Clear the sensors on this dongle; their settings stay in the registry (which every
+                # dongle shares) until orphan_retention_days, in case they come back
+                if self._registry and dongle_mac:
+                    for sensor_mac in self._registry.macs_owned_by(dongle_mac):
+                        sensor_type = self._registry.sensors.get(sensor_mac, {}).get("sensor_type", "unknown")
                         self._logger.info(f"  Clearing sensor topics: {sensor_mac} ({sensor_type})")
                         self._gateway.clear_sensor(sensor_mac, sensor_type, wait=False)
                 # Clear the dongle
@@ -2001,6 +1910,8 @@ class Bridge:
 
             with self._workers_lock:
                 self._workers = [w for w in self._workers if w._remote_id != remote_id]
+
+        self._remote_transports.pop(remote_id, None)
 
         # Clear the remote device topics regardless of whether workers were found
         self._gateway.clear_remote(remote_id, wait=False)
@@ -2019,12 +1930,16 @@ class Bridge:
         self._logger.info(f"Remote {remote_id} removed")
 
     def _on_mqtt_reload(self, client, userdata, msg) -> None:
-        self._logger.info(f"Reload requested: {msg.payload.decode()!r}")
+        self._logger.info("Reload requested")
         # Persist current runtime state, then re-read user-edited config from
         # disk once for the shared registry before workers re-reconcile.
         if self._registry:
             self._registry.save_state()
-            self._registry.load_sensors()
+            try:
+                self._registry.load_sensors()
+            except RuntimeError as err:
+                self._logger.error(f"Reload cancelled, keeping the current sensor settings: {err}")
+                return
         with self._workers_lock:
             workers = list(self._workers)
         for worker in workers:
@@ -2058,7 +1973,7 @@ class Bridge:
         )
 
     def _publish_hub_config_state(self) -> None:
-        """Publish current hub config values to all four config state topics (retained)."""
+        """Publish current hub config values to their state topics (retained)."""
         if not (self._gateway and self._config and self._hub_id):
             return
         cfg = self._config
@@ -2401,20 +2316,17 @@ class Bridge:
         for w in live:
             paired_macs.update(w._paired_macs)
 
-        changed = False
         for mac in list(self._registry.sensors):
             if mac in paired_macs:
                 # Belt and braces — reconcile/handoff normally clear this
                 if self._registry.state.get(mac, {}).get("stale_since") is not None:
                     self._registry.clear_stale(mac)
-                    changed = True
             elif self._registry.state.get(mac, {}).get("stale_since") is None:
                 self._registry.mark_stale(mac)
                 self._logger.info(
                     f"Sensor {mac} is not paired to any connected dongle — marked orphaned "
                     f"(config retained; reactivates automatically if it returns)"
                 )
-                changed = True
 
         retention_days = float(self._config.get("orphan_retention_days", 7) or 0)
         removed = []
@@ -2426,8 +2338,8 @@ class Bridge:
                 self._registry.delete_sensor(mac)
                 removed.append(mac)
 
-        if changed or removed:
-            self._registry.save_state()
+        # Also keeps last_seen recent on disk, for a start after a crash or power cut
+        self._registry.save_state()
         if removed:
             self._publish_hub_counts()
 
@@ -2485,17 +2397,13 @@ class Bridge:
                 with self._workers_lock:
                     workers = list(self._workers)
 
-                any_failed = False
-                for worker in workers:
-                    worker.check_health()
-                    if worker.failed:
-                        any_failed = True
-
-                if any_failed:
+                newly_failed = [w for w in workers if w.check_health()]
+                if newly_failed:
                     self._publish_hub_counts()
-                    failed_remote_ids = {w._remote_id for w in workers if w.failed and w._remote_id}
-                    for rid in failed_remote_ids:
-                        self._publish_remote_dongle_count(rid)
+                    for remote_id in {w._remote_id for w in newly_failed if w._remote_id}:
+                        self._publish_remote_dongle_count(remote_id)
+                        if all(w.failed for w in workers if w._remote_id == remote_id):
+                            self._publish_remote_status(remote_id, "offline")
 
                 self._update_hub_health(workers)
 
