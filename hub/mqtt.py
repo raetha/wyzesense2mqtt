@@ -85,6 +85,7 @@ and ensures sensible defaults without burdening users with MQTT semantics.
 
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable
 
@@ -1111,7 +1112,8 @@ class MqttGateway:
     ) -> None:
         """Create the paho client, configure callbacks, and begin connecting.
 
-        Blocks until the connection is established (or raises on failure).
+        Blocks until the connection is established, logging and retrying while the broker
+        can't be reached.
         The supplied callbacks follow the paho v2 signature:
             on_connect(client, userdata, flags, reason_code, properties)
             on_disconnect(client, userdata, flags, reason_code, properties)
@@ -1128,6 +1130,7 @@ class MqttGateway:
         self._client.on_connect = on_connect
         self._client.on_disconnect = on_disconnect
         self._client.on_message = on_message
+        self._client.on_connect_fail = self._on_connect_fail
         self._client.enable_logger(self._logger)
 
         # connected_flag is a lightweight indicator the bridge main loop can poll
@@ -1140,6 +1143,14 @@ class MqttGateway:
         # Wait for on_connect to fire
         while not self._client.connected_flag:
             time.sleep(0.1)
+
+    def _on_connect_fail(self, client: mqtt.Client, userdata: object) -> None:
+        # paho calls this from its except block and passes no reason.
+        reason = sys.exception() or "unknown error"
+        self._logger.warning(
+            f"Could not reach MQTT broker {self._config['mqtt_host']}:{self._config['mqtt_port']} ({reason}): "
+            "retrying. Check mqtt_host, mqtt_port and that the broker is running."
+        )
 
     def disconnect(self) -> None:
         """Stop the network loop and disconnect cleanly."""

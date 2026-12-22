@@ -5,6 +5,7 @@ per-dongle paths, legacy migration, and migration tracking.
 
 import os
 
+import pytest
 import yaml
 
 # ---------------------------------------------------------------------------
@@ -436,3 +437,38 @@ def test_list_char_devices_skips_regular_files(tmp_path):
     d.mkdir()
     (d / "not-a-device").write_text("x")
     assert cfg_module.list_char_devices(str(d)) == []
+
+
+# ---------------------------------------------------------------------------
+# mqtt_host given as a URL or host:port
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "given, host, port",
+    [
+        ("192.168.1.10", "192.168.1.10", 1883),
+        (" broker.local ", "broker.local", 1883),
+        ("mqtt://192.168.1.10", "192.168.1.10", 1883),
+        ("tcp://broker.local:1884/", "broker.local", 1884),
+        ("192.168.1.10:1884", "192.168.1.10", 1884),
+        ("fe80::1", "fe80::1", 1883),
+        ("mqtt://[fe80::1]:1884", "fe80::1", 1884),
+    ],
+)
+def test_load_config_reduces_mqtt_host_to_an_address(tmp_config_dir, monkeypatch, given, host, port):
+    import config as cfg_module
+
+    monkeypatch.setenv("WS2M_MQTT_HOST", given)
+    monkeypatch.setenv("WS2M_MQTT_PORT", "1883")
+    cfg, _ = cfg_module.load_config()
+    assert (cfg["mqtt_host"], cfg["mqtt_port"]) == (host, port)
+
+
+@pytest.mark.parametrize("given", ["mqtts://broker.local", "http://broker.local", "mqtt://", "broker.local:port"])
+def test_load_config_rejects_an_unusable_mqtt_host(tmp_config_dir, monkeypatch, capsys, given):
+    import config as cfg_module
+
+    monkeypatch.setenv("WS2M_MQTT_HOST", given)
+    assert cfg_module.load_config() == (None, None)
+    assert "Configuration error: 'mqtt_host'" in capsys.readouterr().out

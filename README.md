@@ -21,6 +21,7 @@ Please submit pull requests against the `dev` branch; see [docs/development.md](
   - [Special Thanks](#special-thanks)
   - [Table of Contents](#table-of-contents)
   - [Installation](#installation)
+    - [What you need](#what-you-need)
     - [Docker](#docker)
     - [Remote Bridge (Docker)](#remote-bridge-docker)
     - [Home Assistant App](#home-assistant-app)
@@ -39,6 +40,17 @@ Please submit pull requests against the `dev` branch; see [docs/development.md](
   - [Compatible Hardware](#compatible-hardware)
 
 ## Installation
+
+### What you need
+
+- The original **Wyze Sense Bridge (WHSB1)**, the small USB stick on the right, or the matching [Neos bridge](#neos-smart-branded). It plugs into a USB port on the machine that runs ws2m, or on another machine running the [remote bridge](#remote-bridge).
+- Sensors that work with it: see [Compatible Hardware](#compatible-hardware).
+- An MQTT broker, such as Home Assistant's Mosquitto broker app.
+
+The larger **Wyze Sense Hub**, on the left, **does not work with ws2m**. It connects over the network to Wyze's cloud, not over USB. Its V2 entry and motion sensors do work, paired to a WHSB1.
+
+![A Wyze Sense Hub, a square box with two antennas, labelled "Not this one", next to a small USB stick labelled "WHSB1"](docs/images/wyze-bridge-and-hub.jpg)
+
 
 ### Docker
 This is the most tested method of running the gateway. It allows for persistence and easy migration assuming the hardware dongle moves along with the configuration. All steps are performed from the Docker host, not the container. Images are published to `ghcr.io`.
@@ -85,8 +97,12 @@ Or add the repository URL manually in **Settings → Apps → App Store → ⋮ 
 https://github.com/raetha/home-assistant-apps
 ```
 
-See the [home-assistant-apps repository](https://github.com/raetha/home-assistant-apps)
-for full installation and configuration documentation.
+1. Plug the WHSB1 into a USB port on the Home Assistant machine.
+2. Install and start the **Mosquitto broker** app, and accept the **MQTT** integration Home Assistant then offers under **Settings → Devices & services**.
+3. Install **WS2M Hub**, leave its MQTT options blank, and start it. Its log should end with `WyzeSense2MQTT ready`.
+4. Under **Settings → Devices & services → MQTT**, open the **WyzeSense Dongle** device and [pair your sensors](#pairing-a-sensor).
+
+The app's **Documentation** tab covers every option and what to check if something doesn't work.
 
 ### Linux Systemd
 
@@ -120,7 +136,7 @@ These settings can also be toggled live from the hub device page in Home Assista
 ### Adopting a remote
 
 1. Start the remote container on the machine with the USB dongle.
-2. In HA, go to the **WyzeSense Hub** device page and press **Enable Remote Pairing**. The pairing state sensor shows `active` for 60 seconds (or your configured duration).
+2. In HA, go to the **WyzeSense2MQTT** device page and press **Enable Remote Pairing**. The pairing state sensor shows `active` for 60 seconds (or your configured duration).
 3. The remote is adopted automatically: its token is saved on both sides. Future restarts reconnect without any further action.
 
 ### Remote environment variables
@@ -173,7 +189,7 @@ log_level: INFO
 
 | Key | Default | Notes |
 |---|---|---|
-| `mqtt_host` | *(required)* | MQTT broker hostname or IP |
+| `mqtt_host` | *(required)* | MQTT broker hostname or IP, without `mqtt://`. TLS (`mqtts://`) isn't supported. |
 | `mqtt_port` | `1883` | Broker port |
 | `mqtt_username` / `mqtt_password` | *(none)* | Broker credentials |
 | `mqtt_client_id` | `ws2m` | MQTT client identifier |
@@ -263,7 +279,7 @@ Remove is also dongle-scoped — the sensor can only be removed from the dongle 
 ### Reload Sensors
 If you have modified a `sensors.yaml` while the gateway is running, you can trigger a reload of all dongles without restarting the service or Docker container.
 
-1. Publish a blank message (payload `reload`) to `<self_topic_root>/hub/<uuid>/reload`. With HA discovery enabled, a **Reload config** button appears on the WyzeSense Hub device page in HA.
+1. Publish a blank message (payload `reload`) to `<self_topic_root>/hub/<uuid>/reload`. With HA discovery enabled, a **Reload config** button appears on the WyzeSense2MQTT device page in HA.
 
 ### Removing a Dongle
 If a dongle is permanently removed (replaced, retired, or lost), ws2m retains its data directory and HA entities until you explicitly clean them up. A simple restart or USB glitch will not trigger cleanup — the data is preserved for recovery.
