@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Internal
+
+- The Docker images run Python 3.15 (was 3.13), and CI tests on it.
+- Updated PyYAML to 6.0.5.
+
 ## [4.0.3] - 2026-12-22
 
 Fixes the Home Assistant app's automatic Mosquitto setup, and makes MQTT
