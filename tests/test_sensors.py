@@ -806,6 +806,8 @@ def test_an_empty_sensors_file_and_unquoted_digits_are_fine(tmp_config_dir):
 
 def test_a_sensor_without_state_can_be_orphaned(tmp_config_dir):
     """Configured, but paired to no dongle: it has no state entry to begin with."""
+    from sensors import SensorRegistry
+
     r = SensorRegistry()
     r.sensors = {"AAAAAAAA": {"name": "Gone"}}
     r.mark_stale("AAAAAAAA", now=1000.0)
