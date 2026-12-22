@@ -14,7 +14,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
 | `tools/` | Capture and fuzzing helpers for protocol work. |
-| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number). |
+| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the weekly rebuild). |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
 ## Setup and everyday loop
@@ -68,7 +68,7 @@ Repository settings (owner, one time):
 
 `.github/workflows/build.yml`:
 
-- **Every push and pull request:** `scripts/release_notes.py check` (fails without `[Unreleased]`; for pull requests into `main` and pushes to `main`, also without a dated section for the current version, so an undated release can't merge), ruff check and format, byte-compile, pytest. Both images are built for every platform without publishing them, and `scripts/test_image.sh` runs each one: the hub has to find its broker through a stand-in Supervisor.
+- **Every push and pull request:** `scripts/release_notes.py check` (fails without `[Unreleased]`; for pull requests into `main` and pushes to `main`, also without a dated section for the current version, so an undated release can't merge), ruff check and format, byte-compile, pytest. Both images are built for every platform without publishing them, and `scripts/test_image.sh` runs each one: the test suite has to pass inside it, and the hub has to find its broker through a stand-in Supervisor.
 - **`CI passed`:** a gate job that passes only when every check above did; it's the one status check the `main` ruleset requires. Every checkout uses `persist-credentials: false` except sync-dev's, the one job that pushes with git.
 - **Push to `dev` that changes the images:** builds both images for every platform and pushes the tags `dev`, `devel` (the test tag before the branch rename, kept for existing pulls) and `<version>-dev.<n>`; then sends `ws2m-dev` with that version to raetha/home-assistant-apps.
 - **Push to `main` with an untagged version:** pushes the images as `X.Y.Z`, `X.Y` and `latest` (releases up to 4.0.2 were also tagged `vX.Y.Z`), creates the tag and GitHub release, sends `ws2m-release` to the app repository.
@@ -78,7 +78,16 @@ Secrets are only used on pushes, never on pull requests.
 
 ### Image security
 
-Both images take the newest Alpine packages on every build (`REFRESH` keeps that step out of the build cache) and leave pip out. CI scans each with [Grype](https://github.com/anchore/grype) and fails on any vulnerability that a newer package fixes: usually a Python dependency to update. Exceptions go in `.grype.yaml`, with the reason. A published image isn't rebuilt later, so what's found after a release is fixed by the next one.
+Both images take the newest Alpine packages on every build (`REFRESH` keeps that step out of the build cache) and leave pip out. CI scans each with [Grype](https://github.com/anchore/grype) and fails on any vulnerability that a newer package fixes: usually a Python dependency to update. Exceptions go in `.grype.yaml`, with the reason.
+
+**Weekly rebuild** (`.github/workflows/rebuild.yml`, Mondays): builds the latest release again with that day's Alpine packages, Python 3.15 and dependencies' dependencies. The release's code and pinned packages stay the same.
+
+- If no package changed, nothing is published.
+- Otherwise the new images are tested first: the test suite and `scripts/test_image.sh` on amd64 and arm64, and without the suite on the remote's emulated arm/v7. If that passes, `latest` and `X.Y` move to them, and they also get a name that never moves, `X.Y.Z-r<n>`. If not, the tags stay where they are.
+- `X.Y.Z` always stays the image of the release. The Home Assistant app installs that one, so it gets newer packages with the next release only.
+- The run's summary lists every package that changed. A failure, or a vulnerability that only a new release can fix (a pinned Python package), opens an issue, and the next good run closes it.
+- To go back, use an earlier `X.Y.Z-r<n>` or `X.Y.Z`. To try a rebuild without publishing, run the workflow with "dry run".
+- GitHub switches scheduled workflows off after 60 days without activity in the repository, and says so by email first: re-enable it under Actions.
 
 ### Test builds
 

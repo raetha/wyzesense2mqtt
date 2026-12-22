@@ -1,0 +1,271 @@
+name: Rebuild the latest release
+# Weekly: builds the latest release's images again with the packages of today, for the security
+# fixes published since. The code stays the release's. Nothing changes for anyone until the new
+# images have passed the tests on every platform; then `latest` and `<major>.<minor>` move to them,
+# and `<version>-r<n>` names them for good. `<version>` keeps the images of the release itself.
+# If the packages are the same as before, nothing is published.
+# What went wrong, or a vulnerability that needs a new release, is reported in an issue.
+# A manual run can be a dry run, which does everything but move the tags.
+
+on:
+  schedule:
+    - cron: "23 10 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test only, without moving any tags
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Actions are pinned to exact commits (version in the comment); Dependabot
+# (.github/dependabot.yml) proposes updates weekly.
+
+concurrency:
+  group: rebuild
+  cancel-in-progress: false
+
+env:
+  HUB: ghcr.io/raetha/ws2m-hub
+  REMOTE: ghcr.io/raetha/ws2m-remote
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      changed: ${{ steps.compare.outputs.changed }}
+      hub: ${{ steps.hub.outputs.digest }}
+      remote: ${{ steps.remote.outputs.digest }}
+    steps:
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          persist-credentials: false
+
+      - name: Number the rebuild
+        id: plan
+        run: python3 scripts/rebuild.py plan
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The next steps and jobs use these by digest, so what's tested is what's published.
+      - name: Build the hub
+        id: hub
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.hub
+          platforms: linux/amd64,linux/arm64
+          push: true
+          no-cache: true
+          pull: true
+          tags: ${{ env.HUB }}:rebuild-candidate
+          build-args: BUILD_VERSION=${{ steps.plan.outputs.build }}
+          labels: |
+            org.opencontainers.image.title=WyzeSense2MQTT Hub
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.build }}
+          annotations: index:org.opencontainers.image.description=Hub process for WyzeSense2MQTT — runs the full sensor protocol and publishes to MQTT/Home Assistant
+
+      - name: Build the remote
+        id: remote
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.remote
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          no-cache: true
+          pull: true
+          tags: ${{ env.REMOTE }}:rebuild-candidate
+          build-args: BUILD_VERSION=${{ steps.plan.outputs.build }}
+          labels: |
+            org.opencontainers.image.title=WyzeSense2MQTT Remote
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.build }}
+          annotations: index:org.opencontainers.image.description=Remote bridge for WyzeSense2MQTT — relays raw HID frames from a USB dongle to the hub over WebSocket
+
+      - name: Compare the packages with the published images
+        id: compare
+        env:
+          NEW_HUB: ${{ env.HUB }}@${{ steps.hub.outputs.digest }}
+          NEW_REMOTE: ${{ env.REMOTE }}@${{ steps.remote.outputs.digest }}
+        run: python3 scripts/rebuild.py compare "$HUB:latest" "$NEW_HUB" "$REMOTE:latest" "$NEW_REMOTE"
+
+  test:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: hub
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - part: hub
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - part: remote
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - part: remote
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          # Emulated, which is too slow for the test suite's timing
+          - part: remote
+            platform: linux/arm/v7
+            runner: ubuntu-24.04
+            quick: "1"
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.tag }}
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.quick
+
+      - name: Test the new image
+        env:
+          PART: ${{ matrix.part }}
+          IMAGE: ghcr.io/raetha/ws2m-${{ matrix.part }}@${{ needs.build.outputs[matrix.part] }}
+          DOCKER_DEFAULT_PLATFORM: ${{ matrix.platform }}
+          QUICK: ${{ matrix.quick }}
+        run: |
+          docker pull -q "$IMAGE"
+          scripts/test_image.sh "$PART" "$IMAGE"
+
+  # Doesn't hold the new images back: they're no worse than the ones they replace. A vulnerability
+  # that's left is in a pinned Python package, which takes a new release.
+  scan:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hub, remote]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.tag }}
+          persist-credentials: false
+
+      - name: Scan the new image for known vulnerabilities
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ghcr.io/raetha/ws2m-${{ matrix.part }}@${{ needs.build.outputs[matrix.part] }}
+          only-fixed: true
+          severity-cutoff: negligible
+          fail-build: true
+          output-format: table
+
+  publish:
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Move the tags to the new images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          NEW_HUB: ${{ env.HUB }}@${{ needs.build.outputs.hub }}
+          NEW_REMOTE: ${{ env.REMOTE }}@${{ needs.build.outputs.remote }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          # A release published meanwhile must not be replaced by the one before it
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "$TAG" ]; then
+            echo "::notice::a newer release than $TAG came out: nothing published"
+            exit 0
+          fi
+          move() {
+            docker buildx imagetools create $DRY_RUN \
+              -t "$1:$BUILD" -t "$1:${VERSION%.*}" -t "$1:latest" "$2"
+          }
+          move "$HUB" "$NEW_HUB"
+          move "$REMOTE" "$NEW_REMOTE"
+          echo "${DRY_RUN:+Dry run, not }Published as \`$BUILD\`, \`${VERSION%.*}\` and \`latest\`." >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: [build, test, scan, publish]
+    if: always() && !inputs.dry_run
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue about it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ needs.build.result }}
+          TEST: ${{ needs.test.result }}
+          SCAN: ${{ needs.scan.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The weekly image rebuild needs attention"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          open=$(gh api "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+
+          text=""
+          if [ "$BUILD" != success ]; then
+            text="- **The images could not be built.** The published ones are unchanged."
+          elif [ "$TEST" = failure ] || [ "$TEST" = cancelled ]; then
+            text="- **The new images failed their tests,** so \`latest\` still points to the previous ones. A package update probably broke something."
+          elif [ "$PUBLISH" = failure ] || [ "$PUBLISH" = cancelled ]; then
+            text="- **The new images passed their tests but could not all be published.** Running the workflow again should finish it."
+          fi
+          if [ "$BUILD" = success ] && [ "$SCAN" != success ]; then
+            text="$text
+          - **The scan found a vulnerability that a rebuild doesn't fix** (or could not run). It's probably in a pinned Python package: update that and make a release."
+          fi
+
+          if [ -z "$text" ]; then
+            if [ -n "$open" ]; then
+              gh api "$issues/$open/comments" -f body="Fine again: $RUN" --silent
+              gh api -X PATCH "$issues/$open" -f state=closed --silent
+            fi
+            exit 0
+          fi
+          body="$text
+
+          Details: $RUN"
+          if [ -n "$open" ]; then
+            gh api "$issues/$open/comments" -f body="$body" --silent
+          else
+            gh api "$issues" -f title="$title" -f body="$body" --silent
+          fi

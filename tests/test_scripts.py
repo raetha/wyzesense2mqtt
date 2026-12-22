@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import dev_build as tb  # noqa: E402
+import rebuild  # noqa: E402
 
 
 def test_test_build_version_is_the_next_one():
@@ -40,6 +41,36 @@ def test_test_build_numbers_continue_per_version():
 )
 def test_test_build_only_when_the_images_change(comparison, expected):
     assert tb.ships(comparison) is expected
+
+
+def test_rebuilds_are_numbered_per_release():
+    tags = ["latest", "4.1", "4.1.0", "4.1.0-dev.7", "4.1.0-r2", "4.1.0-r10", "4.1.01-r50"]
+    assert rebuild.next_rebuild("4.1.0", tags) == "4.1.0-r11"
+    assert rebuild.next_rebuild("4.1.1", tags) == "4.1.1-r1"
+
+
+def test_a_rebuild_lists_what_changed():
+    old = {"python": "3.15.3", "busybox (Alpine)": "1.38.0-r9", "gone (Alpine)": "1-r0"}
+    new = {"python": "3.15.3", "busybox (Alpine)": "1.38.0-r13", "ifaddr (Python)": "0.2"}
+    assert rebuild.differences(old, new) == [
+        ("busybox (Alpine)", "1.38.0-r9", "1.38.0-r13"),
+        ("gone (Alpine)", "1-r0", "removed"),
+        ("ifaddr (Python)", "not included", "0.2"),
+    ]
+    assert rebuild.differences(old, old) == []
+
+
+def test_a_rebuild_is_only_published_after_the_tests():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/rebuild.yml").read_text())["jobs"]
+    assert "test" in jobs["publish"]["needs"] and "if" not in jobs["publish"]
+    tested = {(m["part"], m["platform"]) for m in jobs["test"]["strategy"]["matrix"]["include"]}
+    built = {
+        (step["id"], platform)
+        for step in jobs["build"]["steps"]
+        if step.get("id") in ("hub", "remote")
+        for platform in step["with"]["platforms"].split(",")
+    }
+    assert tested == built
 
 
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
