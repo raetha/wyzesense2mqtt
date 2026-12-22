@@ -4,12 +4,28 @@
 # hub:    the CLI tools load, and with a Home Assistant app's blank MQTT options the
 #         entry point gets the broker from a stand-in Supervisor; options reach the hub.
 # remote: the relay and its dependencies load.
+# both:   the health check tells a running service from a stopped or hung one.
 set -euo pipefail
 
 part=${1:?usage: test_image.sh hub|remote <image>}
 image=${2:?usage: test_image.sh hub|remote <image>}
 
 py() { docker run --rm --entrypoint python3 "$image" "$@"; }
+
+# The image's own health command: no file and an old one (a hang) fail, a fresh one passes.
+check_health() {
+    local cmd
+    cmd=$(docker inspect -f '{{index .Config.Healthcheck.Test 1}}' "$image")
+    docker run --rm --entrypoint sh -e CMD="$cmd" "$image" -c '
+        f=/tmp/ws2m_healthy
+        ! sh -c "$CMD" 2> /dev/null || { echo "FAILED: healthy without $f"; exit 1; }
+        touch "$f"
+        sh -c "$CMD" || { echo "FAILED: unhealthy with a fresh $f"; exit 1; }
+        touch -d "2020-01-01 00:00:00" "$f"
+        ! sh -c "$CMD" || { echo "FAILED: healthy with an old $f"; exit 1; }
+    ' >&2
+}
+check_health
 
 if [ "$part" = remote ]; then
     py __main__.py --help > /dev/null

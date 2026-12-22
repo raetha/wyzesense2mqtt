@@ -24,6 +24,10 @@ Battery, signal strength, temperature and humidity are published with `name: nul
 
 A failed local dongle needs a restart of ws2m, and at startup one dongle that can't be opened holds up the others. Remote dongles recover by themselves. **Possible approach:** open and reopen each local dongle on its own thread, as the remote does.
 
+### Remotes can't reach a hub that runs as the Home Assistant app
+
+The app publishes no port, and has no option for the remote listener. **Possible approach:** a `hub_ws_enabled` option (read by `hub/service.sh`) and port 8765 in the app, unpublished by default; the remote is given `WS2M_HUB_URL`.
+
 ### Every entity carries the whole message as attributes
 
 `json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes.
