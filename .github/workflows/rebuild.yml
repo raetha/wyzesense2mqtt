@@ -8,6 +8,8 @@ name: Rebuild the latest release
 # A manual run can be a dry run, which does everything but move the tags.
 
 on:
+  push:
+    branches: [try/weekly-rebuild]
   schedule:
     - cron: "23 10 * * 1"
   workflow_dispatch:
@@ -49,7 +51,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,10 +207,10 @@ jobs:
           BUILD: ${{ needs.build.outputs.build }}
           NEW_HUB: ${{ env.HUB }}@${{ needs.build.outputs.hub }}
           NEW_REMOTE: ${{ env.REMOTE }}@${{ needs.build.outputs.remote }}
-          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+          DRY_RUN: --dry-run
         run: |
           # A release published meanwhile must not be replaced by the one before it
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "$TAG" ]; then
+          if [ "$GITHUB_SHA" != "$TAG" ]; then
             echo "::notice::a newer release than $TAG came out: nothing published"
             exit 0
           fi
@@ -222,7 +224,7 @@ jobs:
 
   report:
     needs: [build, test, scan, publish]
-    if: always() && !inputs.dry_run
+    if: false
     runs-on: ubuntu-24.04
     permissions:
       issues: write
