@@ -7,7 +7,7 @@ A test build is published only when what the images contain changed since the la
 offered an update that installs the same thing again.  When that can't be told (no earlier build, a
 registry or API problem, a rewritten dev), it is published anyway.
 
-Versions are <next version>-dev.<n>: the expected next version from hub/config.py, or the next patch
+Versions are <next version>-dev.<n>: the expected next version from shared/ws2m_version.py, or the next patch
 while that one is already released, and one more than the last test build of that version.
 """
 

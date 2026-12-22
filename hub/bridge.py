@@ -93,7 +93,6 @@ from collections import deque
 import config as _cfg_mod
 import dongle_protocol
 from config import (
-    VERSION,
     init_logging,
     load_config,
     load_hub_id,
@@ -112,6 +111,7 @@ from mqtt import (
 )
 from sensors import DEVICE_CLASS_OPTIONS, INVERTIBLE_SENSOR_TYPES, SensorRegistry
 from sensors import SENSOR_TYPES as _SENSOR_TYPES
+from ws2m_version import BUILD
 
 # How often the orphaned-sensor sweep runs.  Marking orphans is cheap and
 # reversible; removal only acts on sensors past orphan_retention_days.
@@ -1147,7 +1147,7 @@ class DongleWorker:
                 payload["battery"] = max(0, min(100, round(pct)))
             else:
                 payload["battery"] = None
-        payload["ws2m_version"] = VERSION
+        payload["ws2m_version"] = BUILD
         payload["ws2m_discovery_schema"] = DISCOVERY_SCHEMA_VERSION
         self._gateway.publish(f"{cfg['self_topic_root']}/sensor/{event.mac}", payload)
 
@@ -1373,7 +1373,7 @@ class Bridge:
     def start(self) -> None:
         """Full startup: config → service ID → MQTT → service discovery → dongles."""
         self._logger.info("=" * 80)
-        self._logger.info("WyzeSense2MQTT starting")
+        self._logger.info(f"WyzeSense2MQTT {BUILD} starting")
 
         self._load_config()
         self._hub_id = load_hub_id(self._logger)
@@ -1576,7 +1576,7 @@ class Bridge:
         self._ws_listener = WebSocketListener(
             port=port,
             hub_id=self._hub_id,
-            hub_version=VERSION,
+            hub_version=BUILD,
             remotes_path=remotes_path,
             get_pairing_active=lambda: self._is_remote_pairing_active,
             on_connection=self._on_remote_connection,

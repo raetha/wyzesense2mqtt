@@ -5,9 +5,15 @@ LABEL maintainer="Raetha"
 COPY hub /app/
 COPY shared /app/
 
-RUN apk add --no-cache tzdata jq \
-    && pip3 install --no-cache-dir --upgrade pip \
+# CI passes a new value for every run, so that the fixes Alpine published since the base image
+# was built come from its repositories and not from the build cache. pip isn't needed to run
+# ws2m, and brings an old setuptools of its own.
+ARG REFRESH=""
+RUN apk upgrade --no-cache \
+    && apk add --no-cache tzdata jq \
     && pip3 install --no-cache-dir -r /app/requirements.txt \
+    && pip3 uninstall -y --root-user-action=ignore pip \
+    && rm -rf /usr/local/lib/python3*/ensurepip \
     && chmod +x /app/service.sh
 
 WORKDIR /app
@@ -16,5 +22,8 @@ VOLUME /app/data
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD find /tmp/ws2m_healthy -mmin -2 | grep -q .
+
+ARG BUILD_VERSION=""
+ENV WS2M_BUILD=$BUILD_VERSION
 
 ENTRYPOINT ["/app/service.sh"]

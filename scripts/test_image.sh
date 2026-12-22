@@ -85,6 +85,7 @@ start_hub() {
     exit 1
 }
 
+start_hub good "WyzeSense2MQTT $(py -c 'import ws2m_version; print(ws2m_version.BUILD)') starting"
 start_hub good "Mosquitto detected — connecting to core-mosquitto:1883"
 start_hub good "Could not reach MQTT broker core-mosquitto:1883"
 start_hub refused "Supervisor offered no MQTT broker"

@@ -2,12 +2,12 @@ name: Build and publish
 # Branches (docs/development.md -> "Branches and releases"): work lands on `dev`, and
 # each release is one squash-merged pull request from `dev` into `main`.
 # Every push and pull request: changelog check, ruff, byte-compile, tests; both images built
-# for every platform (not published) and smoke-tested.
+# for every platform (not published), smoke-tested and scanned for known vulnerabilities.
 # Push to dev that changes what the images contain (or a manual run on dev): publishes the
 # test images (ghcr.io/raetha/ws2m-hub and ws2m-remote, tags `dev`, `devel` and
 # `<version>-dev.<n>`, see scripts/dev_build.py) and tells raetha/home-assistant-apps, whose
 # WS2M Hub (devel) app then installs `<version>-dev.<n>`.
-# Push to main: if hub/config.py's VERSION isn't tagged yet (`<version>`, or `v<version>` for
+# Push to main: if shared/ws2m_version.py's VERSION isn't tagged yet (`<version>`, or `v<version>` for
 # 4.0.2 and earlier), publishes the release images (`<version>`, `<major>.<minor>`, `latest`), the tag and GitHub release
 # (notes from CHANGELOG.md, hub and remote packages attached), tells the app repository,
 # then resets `dev` to `main` (sync-dev) if `dev` has nothing newer.
@@ -109,6 +109,7 @@ jobs:
           file: docker/Dockerfile.${{ matrix.part }}
           platforms: ${{ matrix.platforms }}
           push: false
+          build-args: REFRESH=${{ github.run_id }}
           cache-from: type=gha,scope=ws2m-${{ matrix.part }}
           cache-to: type=gha,scope=ws2m-${{ matrix.part }},mode=max,ignore-error=true
 
@@ -118,12 +119,24 @@ jobs:
           context: .
           file: docker/Dockerfile.${{ matrix.part }}
           load: true
+          build-args: REFRESH=${{ github.run_id }}
+          cache-from: type=gha,scope=ws2m-${{ matrix.part }}
           tags: ws2m-${{ matrix.part }}:test
 
       - name: Smoke-test it
         env:
           PART: ${{ matrix.part }}
         run: scripts/test_image.sh "$PART" "ws2m-$PART:test"
+
+      # Fails on any vulnerability that a newer package fixes (exceptions: .grype.yaml).
+      - name: Scan it for known vulnerabilities
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ws2m-${{ matrix.part }}:test
+          only-fixed: true
+          severity-cutoff: negligible
+          fail-build: true
+          output-format: table
 
   images:
     needs: [checks, image-checks]
@@ -202,6 +215,10 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
+          # The same REFRESH as in image-checks: what was scanned there is what's published
+          build-args: |
+            REFRESH=${{ github.run_id }}
+            BUILD_VERSION=${{ github.ref == 'refs/heads/main' && needs.checks.outputs.version || needs.checks.outputs.test_version }}
           cache-from: type=gha,scope=${{ matrix.name }}
 
   release:
