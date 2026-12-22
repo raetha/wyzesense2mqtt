@@ -8,26 +8,6 @@ This is not a roadmap or a commitment to a version; items get pulled from here i
 
 ## Reliability and Home Assistant
 
-### Home Assistant isn't told when the hub dies
-
-The hub has no MQTT "last will", so after a crash or power cut every sensor stays available in Home Assistant with its last state. **Possible approach:** a retained hub status topic with a last will, added to the `availability` of every device. One retained topic more; discovery is republished on each start, so existing installs pick it up.
-
-### Devices disappear if the broker loses its retained messages
-
-After a restart of a broker that doesn't save retained messages, Home Assistant has no devices until ws2m restarts too. **Possible approach:** publish discovery again after each reconnect, and when Home Assistant announces itself on `homeassistant/status`.
-
-### Several entities carry the bare device name
-
-Battery, signal strength, temperature and humidity are published with `name: null`, which gives them the device's own name ("Front Door" three times) and entity IDs like `sensor.front_door_2`. Home Assistant means that for a device's main entity only. **Possible approach:** leave `name` out, so Home Assistant uses its translated names ("Battery"). Existing entity IDs stay; displayed names change, so it needs a changelog entry under Changed.
-
-### A local dongle isn't reopened after a USB fault
-
-A failed local dongle needs a restart of ws2m, and at startup one dongle that can't be opened holds up the others. Remote dongles recover by themselves. **Possible approach:** open and reopen each local dongle on its own thread, as the remote does.
-
-### Remotes can't reach a hub that runs as the Home Assistant app
-
-The app publishes no port, and has no option for the remote listener. **Possible approach:** a `hub_ws_enabled` option (read by `hub/service.sh`) and port 8765 in the app, unpublished by default; the remote is given `WS2M_HUB_URL`.
-
 ### Every entity carries the whole message as attributes
 
 `json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes.

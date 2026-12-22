@@ -65,7 +65,7 @@ cat > "$data/options.json" << 'JSON'
   "mqtt_host": "", "mqtt_port": 1883, "mqtt_username": "", "mqtt_password": "",
   "mqtt_client_id": "ws2m", "mqtt_clean_session": false, "mqtt_keepalive": 60,
   "self_topic_root": "ws2m", "hass_topic_root": "homeassistant", "hass_discovery": true,
-  "dongle": "auto", "log_level": "INFO"
+  "dongle": "auto", "hub_ws_enabled": false, "log_level": "INFO"
 }
 JSON
 chmod 755 "$data"

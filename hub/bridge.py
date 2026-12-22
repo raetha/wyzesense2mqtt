@@ -108,14 +108,17 @@ from mqtt import (
     RETAIN_NUMBER,
     RETAIN_STATUS,
     MqttGateway,
+    hub_status_topic,
 )
-from retrying import retry
 from sensors import DEVICE_CLASS_OPTIONS, INVERTIBLE_SENSOR_TYPES, SensorRegistry
 from sensors import SENSOR_TYPES as _SENSOR_TYPES
 
 # How often the orphaned-sensor sweep runs.  Marking orphans is cheap and
 # reversible; removal only acts on sensors past orphan_retention_days.
 ORPHAN_SWEEP_INTERVAL_SECONDS = 3600
+
+# How often to look for local dongles that aren't open: failed, unplugged or new.
+DONGLE_SCAN_INTERVAL_SECONDS = 30
 
 # ---------------------------------------------------------------------------
 # Remote WebSocket transport
@@ -346,7 +349,8 @@ class DongleWorker:
 
     def start(self) -> None:
         """Open dongle, load sensors, publish discovery, subscribe to topics."""
-        self._open_dongle()
+        if self._dongle is None:
+            self.open()
 
         mac = self._known_mac = self._dongle.mac
 
@@ -368,7 +372,7 @@ class DongleWorker:
 
         self._init_sensors()
         self._accept_events()
-        self._logger.info(f"DongleWorker ready — dongle={mac}  sensors={len(self._registry.sensors)}")
+        self._logger.info(f"DongleWorker ready — dongle={mac}  sensors={len(self._registry.macs_owned_by(mac))}")
         self._gateway.publish(self._dongle_status_topic, "online", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS)
 
     def _accept_events(self) -> None:
@@ -378,44 +382,53 @@ class DongleWorker:
                 self._handle_event(self._early_events.popleft())
             self._initialized = True
 
-    def _open_dongle(self) -> None:
+    def open(self) -> None:
+        """Open the dongle and read its MAC. Events wait until start() has set up the sensors."""
+        dongle_protocol._logger = self._logger  # type: ignore[attr-defined]
         if self._transport is not None:
             # The transport is already authenticated by ws_listener.  A failure closes it, so there
             # is nothing to retry here: the remote connects again by itself.
             self._logger.info(
                 f"Opening remote dongle remote_id={self._remote_id!r} dongle_mac={self._transport.dongle_mac!r}"
             )
-            dongle_protocol._logger = self._logger  # type: ignore[attr-defined]
             self._dongle = dongle_protocol.Dongle(self._transport, self._on_dongle_event)
         else:
-            self._open_local_dongle()
-        _kind = "remote" if self._transport is not None else "local"
-        self._logger.info(f"Dongle ready ({_kind}) — MAC: {self._dongle.mac}  VER: {self._dongle.version}")
-
-    @retry(
-        wait_exponential_multiplier=1000,
-        wait_exponential_max=30000,
-        retry_on_exception=lambda e: isinstance(e, OSError),
-    )
-    def _open_local_dongle(self) -> None:
-        self._logger.info(f"Opening dongle at {self._device_path}")
-        try:
+            self._logger.debug(f"Opening dongle at {self._device_path}")
             self._dongle = dongle_protocol.open_dongle(self._device_path, self._on_dongle_event, self._logger)
-        except OSError as err:
-            self._logger.warning(f"Could not open dongle at {self._device_path}: {err} — will retry")
-            raise
+        where = "remote" if self._transport is not None else self._device_path
+        self._logger.info(f"Dongle ready ({where}) — MAC: {self._dongle.mac}  VER: {self._dongle.version}")
+
+    def close(self) -> None:
+        """Close the dongle without publishing anything, for a worker that is given up."""
+        self._stopped = True
+        if self._dongle:
+            self._dongle.stop()
 
     def _subscribe_dongle_topics(self) -> None:
         """Subscribe to scan/remove command topics for this dongle."""
         self._gateway.subscribe(self._scan_topic, self._on_mqtt_scan)
         self._gateway.subscribe(self._remove_topic, self._on_mqtt_remove)
 
-    def republish_status(self) -> None:
-        """Publish the dongle's status again after the broker connection came back."""
-        if self._initialized and not self._failed:
-            self._gateway.publish(
-                self._dongle_status_topic, "online", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS
+    def republish(self) -> None:
+        """Publish everything retained again, for a broker that lost it."""
+        if self._reconnecting or not (self._initialized or self._failed):
+            return  # still starting, which publishes it all anyway
+        if self._config["hass_discovery"]:
+            self._gateway.publish_dongle_discovery(
+                self.dongle_mac, self._dongle.version, self._hub_id, via_remote_id=self._remote_id, wait=False
             )
+        self._gateway.publish(
+            self._dongle_status_topic,
+            "offline" if self._failed else "online",
+            is_json=False,
+            wait=False,
+            qos=QOS_STATUS,
+            retain=RETAIN_STATUS,
+        )
+        self._announce_sensors(wait=False)
+        for mac in self._registry.macs_owned_by(self.dongle_mac):
+            if self._registry.sensors.get(mac, {}).get("sensor_type") == "chime":
+                self._publish_chime_number_states(mac)
 
     # ------------------------------------------------------------------
     # Sensor initialisation
@@ -474,11 +487,17 @@ class DongleWorker:
                         )
                 # Version is written by Bridge after all workers have migrated
 
-        # Publish discovery for the sensors this dongle owns
-        if self._config["hass_discovery"]:
-            for mac in registry.macs_owned_by(self._dongle.mac):
-                if registry.is_valid_mac(mac):
-                    self._publish_sensor_discovery(mac, wait=wait)
+        self._announce_sensors(wait=wait)
+        unheard = [
+            mac
+            for mac in registry.macs_owned_by(self._dongle.mac)
+            if registry.sensors.get(mac, {}).get("sensor_type", "unknown") == "unknown"
+        ]
+        if unheard:
+            self._logger.info(
+                f"{len(unheard)} sensor(s) never heard from, so their type isn't known; "
+                f"each appears in HA after its first message: {', '.join(unheard)}"
+            )
 
         for mac in registry.macs_owned_by(self._dongle.mac):
             self._subscribe_sensor(mac)
@@ -487,10 +506,32 @@ class DongleWorker:
     # Helpers
     # ------------------------------------------------------------------
 
+    def _announce_sensors(self, wait: bool = True) -> None:
+        """Publish discovery (if enabled) and availability for the sensors this dongle owns."""
+        for mac in self._registry.macs_owned_by(self.dongle_mac):
+            if not self._registry.is_valid_mac(mac):
+                continue
+            if self._config["hass_discovery"]:
+                self._publish_sensor_discovery(mac, wait=wait)
+            else:
+                self._publish_sensor_status(mac, self._is_available(mac), wait=wait)
+
+    def _is_available(self, mac: str) -> bool:
+        return not self._failed and self._registry.state.get(mac, {}).get("online", False)
+
+    def _publish_sensor_status(self, mac: str, online: bool, wait: bool = True) -> None:
+        self._gateway.publish(
+            f"{self._config['self_topic_root']}/sensor/{mac}/status",
+            "online" if online else "offline",
+            is_json=False,
+            wait=wait,
+            qos=QOS_STATUS,
+            retain=RETAIN_STATUS,
+        )
+
     def _publish_sensor_discovery(self, mac: str, wait: bool = True) -> None:
         """Publish HA MQTT discovery and initial availability for one sensor."""
         sensor = self._registry.sensors.get(mac, {})
-        online = self._registry.state.get(mac, {}).get("online", False)
         # For leak sensors, probe_available comes from the most recent event (stored in state).
         # Default True so first-publish before any event includes probe_state (it will be
         # corrected on first event if there is no probe).
@@ -500,7 +541,7 @@ class DongleWorker:
             sensor,
             self.dongle_mac,
             self._hub_id,
-            sensor_online=online,
+            sensor_online=self._is_available(mac),
             wait=wait,
             probe_available=probe_available,
         )
@@ -1134,29 +1175,27 @@ class DongleWorker:
                 dongle.stop()
             else:
                 self._logger.error(
-                    f"Dongle ({self.dongle_mac}) at {self._device_path} has failed and will no longer be polled: {exc}",
-                    exc_info=True,
+                    f"Lost dongle {self.dongle_mac} at {self._device_path}: {exc or type(exc).__name__}. "
+                    "It's opened again as soon as it can be"
                 )
+                # A new /dev node takes the old one's name only once nothing holds that open.
+                dongle.stop()
         self._publish_offline()
         return True
 
     def _publish_offline(self) -> None:
-        """Best effort: publish the dongle and its sensors offline."""
+        """Best effort: publish the dongle and its sensors offline.
+
+        The registry keeps which sensors were online, so they are again once the dongle is back
+        instead of after their next message, which can take hours.
+        """
         try:
             self._gateway.publish(
                 self._dongle_status_topic, "offline", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS
             )
             for mac in self._registry.macs_owned_by(self.dongle_mac):
-                state = self._registry.state[mac]
-                if state.get("online"):
-                    self._gateway.publish(
-                        f"{self._config['self_topic_root']}/sensor/{mac}/status",
-                        "offline",
-                        is_json=False,
-                        qos=QOS_STATUS,
-                        retain=RETAIN_STATUS,
-                    )
-                    state["online"] = False
+                if self._registry.state[mac].get("online"):
+                    self._publish_sensor_status(mac, False)
             self._registry.save_state()
         except Exception:
             self._logger.debug("Failed to publish offline status during dongle failure", exc_info=True)
@@ -1198,9 +1237,9 @@ class DongleWorker:
             if self._dongle:
                 self._dongle.stop()
             self._transport = transport
-            self._open_dongle()
-            self._init_sensors(wait=False)
+            self.open()
             self._failed = False
+            self._init_sensors(wait=False)
             self._gateway.publish(
                 self._dongle_status_topic, "online", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS
             )
@@ -1288,8 +1327,18 @@ class Bridge:
         self._ws_listener = None
         self._ws_listener_thread: threading.Thread | None = None
 
+        # Local dongles that could not be opened: path → reason
+        self._dongle_errors: dict[str, str] = {}
+        self._dongle_scan_lock = threading.Lock()
+        self._next_dongle_scan = 0.0
+        self._stopping = False
+        self._connected_before = False
+        self._republish_lock = threading.Lock()
+
         self._reload_topic = ""
         self._log_level_set_topic = ""
+        self._hub_status_topic = ""
+        self._dongle_setting = "auto"
         self._cleanup_removed_dongles_topic = ""
         self._cleanup_orphaned_sensors_topic = ""
         self._remote_pair_topic = ""
@@ -1347,7 +1396,8 @@ class Bridge:
         else:
             self._logger.info("hass_discovery disabled — clearing any previously-published discovery topics")
 
-        # Determine which local device paths to open and whether to start the WS listener
+        # A change made in HA applies after a restart, so scans keep to the value from the start.
+        self._dongle_setting = str(self._config.get("dongle", "auto"))
         device_paths = self._resolve_device_paths()
         accept_remote = bool(self._config.get("hub_ws_enabled", False))
         if accept_remote:
@@ -1359,21 +1409,8 @@ class Bridge:
                 "Hub is running with no active dongle. Configure dongle via HA or config."
             )
 
-        # Start a DongleWorker for each local device
-        for path in device_paths:
-            worker = DongleWorker(
-                path,
-                self._gateway,
-                self._config,
-                self._hub_id,
-                self._logger,
-                self._registry,
-                on_ownership_transfer=self._on_ownership_transfer,
-                on_sensors_changed=self._publish_hub_counts,
-            )
-            worker.start()
-            with self._workers_lock:
-                self._workers.append(worker)
+        self._open_missing_dongles(device_paths)
+        self._next_dongle_scan = time.monotonic() + DONGLE_SCAN_INTERVAL_SECONDS
 
         # Start WebSocket listener for remote relay connections
         if accept_remote:
@@ -1383,32 +1420,22 @@ class Bridge:
         with self._workers_lock:
             workers_snapshot = list(self._workers)
 
-        # After all workers have run migrations, bump the schema version once.
         # If hass_discovery was disabled, clear all retained discovery topics now
         # that we know every dongle MAC and sensor MAC.
         if self._config["hass_discovery"]:
-            recorded = self._gateway.get_discovery_schema_version()
-            if recorded < DISCOVERY_SCHEMA_VERSION:
-                self._gateway.set_discovery_schema_version(DISCOVERY_SCHEMA_VERSION)
+            self._finish_migration()
         else:
             self._logger.info("Clearing retained HA discovery topics (hass_discovery is disabled)")
             remote_ids = [w._remote_id for w in workers_snapshot if w._remote_id]
             dongle_macs = [w.dongle_mac for w in workers_snapshot if w.dongle_mac]
-            sensors = [
-                (mac, sensor.get("sensor_type", "unknown"))
-                for w in workers_snapshot
-                if w._registry
-                for mac, sensor in w._registry.sensors.items()
-            ]
+            sensors = [(mac, sensor.get("sensor_type", "unknown")) for mac, sensor in self._registry.sensors.items()]
             self._gateway.clear_all_hass_discovery(self._hub_id, remote_ids, dongle_macs, sensors, wait=False)
 
-        total_sensors = sum(len(w._registry.sensors) for w in workers_snapshot if w._registry)
         with self._workers_lock:
             n_workers = len(self._workers)
-        self._logger.info(f"Bridge ready — {n_workers} dongle(s), {total_sensors} sensor(s) active")
+        self._logger.info(f"Bridge ready — {n_workers} dongle(s), {len(self._registry.sensors)} sensor(s)")
         self._logger.info("WyzeSense2MQTT ready")
-        _mark_healthy()
-        self._publish_hub_health("healthy")
+        self._update_hub_health(workers_snapshot)
         self._publish_hub_counts()
         with self._workers_lock:
             remote_ids = {w._remote_id for w in self._workers if w._remote_id}
@@ -1432,6 +1459,7 @@ class Bridge:
         hub = f"{self._config['self_topic_root']}/hub/{hub_id}"
         self._reload_topic = f"{hub}/reload"
         self._log_level_set_topic = f"{hub}/log_level/set"
+        self._hub_status_topic = hub_status_topic(self._config, hub_id)
         self._cleanup_removed_dongles_topic = f"{hub}/cleanup_removed_dongles"
         self._cleanup_orphaned_sensors_topic = f"{hub}/cleanup_orphaned_sensors"
         self._remote_pair_topic = f"{hub}/remote_pair"
@@ -1443,32 +1471,100 @@ class Bridge:
         self._hub_mdns_topic = f"{hub}/mdns/set"
         self._hub_ws_enabled_topic = f"{hub}/ws_enabled/set"
 
-    def _resolve_device_paths(self) -> list[str]:
+    def _finish_migration(self) -> None:
+        """Record the discovery schema version once every local dongle has cleared its old topics."""
+        if self._dongle_errors or not self._config["hass_discovery"]:
+            return
+        if self._gateway.get_discovery_schema_version() < DISCOVERY_SCHEMA_VERSION:
+            self._gateway.set_discovery_schema_version(DISCOVERY_SCHEMA_VERSION)
+
+    def _open_missing_dongles(self, paths: list[str]) -> None:
+        """Open the local dongles among *paths* that no working worker has open.
+
+        A dongle that was lost can come back under another path; it's recognised by its MAC.
+        """
+        if not self._dongle_scan_lock.acquire(blocking=False):
+            return
+        try:
+            with self._workers_lock:
+                in_use = {w._device_path for w in self._workers if w._remote_id is None and not w.failed}
+            errors: dict[str, str] = {}
+            opened = False
+            for path in paths:
+                if path in in_use or self._stopping:
+                    continue
+                try:
+                    self._open_local_dongle(path)
+                    opened = True
+                except Exception as exc:
+                    errors[path] = str(exc) or type(exc).__name__
+                    if self._dongle_errors.get(path) != errors[path]:
+                        self._logger.warning(
+                            f"Could not open the dongle at {path}: {errors[path]}. "
+                            f"Trying again every {DONGLE_SCAN_INTERVAL_SECONDS} s"
+                        )
+            self._dongle_errors = errors
+            if opened:
+                self._finish_migration()
+                self._publish_hub_counts()
+        finally:
+            self._dongle_scan_lock.release()
+
+    def _open_local_dongle(self, path: str) -> None:
+        """Start a worker for the dongle at *path*, in place of a failed one for the same dongle."""
+        worker = DongleWorker(
+            path,
+            self._gateway,
+            self._config,
+            self._hub_id,
+            self._logger,
+            self._registry,
+            on_ownership_transfer=self._on_ownership_transfer,
+            on_sensors_changed=self._publish_hub_counts,
+        )
+        try:
+            worker.open()
+            with self._workers_lock:
+                if any(w.dongle_mac == worker.dongle_mac and not w.failed for w in self._workers):
+                    raise RuntimeError(f"dongle {worker.dongle_mac} is already in use")
+            worker.start()
+        except Exception:
+            worker.close()
+            raise
+        with self._workers_lock:
+            self._workers = [w for w in self._workers if w.dongle_mac != worker.dongle_mac]
+            self._workers.append(worker)
+            stopping = self._stopping
+        if stopping:
+            worker.stop()
+
+    def _resolve_device_paths(self, quiet: bool = False) -> list[str]:
         """Return local_device_paths.
 
         "auto"          → detect all local WyzeSense dongles.
         "/dev/<dir>/"   → all character devices inside the directory.
         "/dev/hidrawN"  → single explicit device path.
         """
-        dongle = str(self._config.get("dongle", "auto"))
+        dongle = self._dongle_setting
+        info, warning = (self._logger.debug,) * 2 if quiet else (self._logger.info, self._logger.warning)
         if dongle.lower() == "auto":
             found = find_all_dongle_devices()
             if found:
-                self._logger.info(f"Auto-detect: found {len(found)} dongle(s): {found}")
+                info(f"Auto-detect: found {len(found)} dongle(s): {found}")
             else:
-                self._logger.warning("Auto-detect: no WyzeSense dongles found")
+                warning("Auto-detect: no WyzeSense dongles found")
             return found
         if dongle.startswith("/"):
             if os.path.isdir(dongle):
                 found = list_char_devices(dongle)
                 if found:
-                    self._logger.info(f"Dongle directory {dongle}: found {len(found)} device(s): {found}")
+                    info(f"Dongle directory {dongle}: found {len(found)} device(s): {found}")
                 else:
-                    self._logger.warning(f"Dongle directory {dongle} contains no character devices")
+                    warning(f"Dongle directory {dongle} contains no character devices")
                 return found
-            self._logger.info(f"Using explicit dongle path: {dongle}")
+            info(f"Using explicit dongle path: {dongle}")
             return [dongle]
-        self._logger.warning(f"Unrecognized dongle value {dongle!r} — skipping")
+        warning(f"Unrecognized dongle value {dongle!r} — skipping")
         return []
 
     def _start_ws_listener(self) -> None:
@@ -1529,6 +1625,13 @@ class Bridge:
         with self._remote_setup_lock:
             with self._workers_lock:
                 worker = next((w for w in self._workers if w.dongle_mac == mac), None)
+                moved = worker is not None and worker._remote_id != remote_id
+                if moved:
+                    self._workers.remove(worker)
+            if moved:
+                self._logger.info(f"Dongle {mac} was moved to remote {remote_id!r}")
+                worker.close()
+                worker = None
             if worker is not None:
                 self._logger.info(f"Remote reconnected for dongle {mac} — handing off new transport")
                 worker.reconnect_remote(transport)
@@ -1573,13 +1676,15 @@ class Bridge:
         def _on_connect(client, userdata, flags, reason_code, properties):
             if reason_code == 0:
                 self._gateway.resubscribe()
-                with self._workers_lock:
-                    workers_now = list(self._workers)
-                for worker in workers_now:
-                    worker.republish_status()
-                self._publish_hub_config_state()
-                if self._hub_health:
-                    self._publish_hub_health(self._hub_health)
+                if not self._connected_before:
+                    self._publish_not_connected_yet()
+                self._gateway.publish(
+                    self._hub_status_topic, "online", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS
+                )
+                if self._connected_before:
+                    # Off this thread, which has to send what is published.
+                    threading.Thread(target=self._republish, name="republish", daemon=True).start()
+                self._connected_before = True
                 client.connected_flag = True
                 host = self._config["mqtt_host"]
                 port = self._config["mqtt_port"]
@@ -1595,7 +1700,7 @@ class Bridge:
         def _on_message(client, userdata, msg):
             self._logger.warning(f"Unhandled MQTT message on {msg.topic!r}: {msg.payload!r}")
 
-        self._gateway.connect(_on_connect, _on_disconnect, _on_message)
+        self._gateway.connect(_on_connect, _on_disconnect, _on_message, will=(self._hub_status_topic, "offline"))
         for topic, callback in (
             (self._reload_topic, self._on_mqtt_reload),
             (self._log_level_set_topic, self._on_mqtt_log_level),
@@ -1611,6 +1716,43 @@ class Bridge:
             (self._hub_ws_enabled_topic, self._on_mqtt_hub_ws_enabled),
         ):
             self._gateway.subscribe(topic, callback)
+
+    def _publish_not_connected_yet(self) -> None:
+        """Mark every known dongle and remote offline before the hub counts as online.
+
+        After a crash the broker still has the "online" from before it.
+        """
+        root = self._config["self_topic_root"]
+        topics = [f"{root}/dongle/{mac}/status" for mac in self._registry.known_dongle_macs()]
+        remotes_path = pathlib.Path(_cfg_mod.CONFIG_DIR) / "remotes"
+        topics += [f"{root}/remote/{token.parent.name}/status" for token in remotes_path.glob("*/token")]
+        for topic in topics:
+            self._gateway.publish(topic, "offline", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS)
+
+    def _republish(self) -> None:
+        """Publish everything retained again after the broker connection came back.
+
+        A broker that restarted without saving its retained messages has lost them all, and
+        Home Assistant with it every device.  Unchanged messages have no effect there.
+        """
+        with self._republish_lock:
+            if self._config["hass_discovery"]:
+                self._gateway.publish_hub_discovery(self._hub_id, self._config.get("log_level", "INFO"), wait=False)
+            self._publish_hub_config_state()
+            if self._hub_health:
+                self._publish_hub_health(self._hub_health)
+            self._publish_hub_counts()
+            with self._workers_lock:
+                workers = list(self._workers)
+            for remote_id in {w._remote_id for w in workers if w._remote_id}:
+                if self._config["hass_discovery"]:
+                    self._gateway.publish_remote_discovery(remote_id, self._hub_id, wait=False)
+                connected = any(w._remote_id == remote_id and not w.failed for w in workers)
+                self._publish_remote_status(remote_id, "online" if connected else "offline")
+                self._publish_remote_health(remote_id)
+                self._publish_remote_dongle_count(remote_id)
+            for worker in workers:
+                worker.republish()
 
     def _on_ownership_transfer(self, mac: str, old_owner_mac: str) -> None:
         """A sensor's ownership just moved away from *old_owner_mac*.
@@ -1672,13 +1814,14 @@ class Bridge:
         Hub health reflects the hub's own area only: the running main loop
         plus its LOCAL dongles.  Remote workers never degrade the hub — their
         state lives on the remote and dongle devices, and a hub restart could
-        not fix them anyway.  Only when every local dongle has failed is the
-        hub marked degraded, since a container restart may re-enumerate them;
+        not fix them anyway.  Only when no local dongle works, though there are
+        some, is the hub marked degraded: it keeps trying to open them, but a
+        container restart may be what makes them reachable again;
         a hub with no local dongles (remote-only mode) stays healthy as long
         as the loop runs.
         """
         local_workers = [w for w in workers if w._remote_id is None]
-        if local_workers and all(w.failed for w in local_workers):
+        if (local_workers or self._dongle_errors) and all(w.failed for w in local_workers):
             state = "degraded"
             _mark_unhealthy()
         else:
@@ -2398,7 +2541,16 @@ class Bridge:
                     workers = list(self._workers)
 
                 newly_failed = [w for w in workers if w.check_health()]
+                if time.monotonic() >= self._next_dongle_scan:
+                    self._next_dongle_scan = time.monotonic() + DONGLE_SCAN_INTERVAL_SECONDS
+                    threading.Thread(
+                        target=lambda: self._open_missing_dongles(self._resolve_device_paths(quiet=True)),
+                        name="dongle-scan",
+                        daemon=True,
+                    ).start()
                 if newly_failed:
+                    # A glitch is often over by the next round.
+                    self._next_dongle_scan = 0.0
                     self._publish_hub_counts()
                     for remote_id in {w._remote_id for w in newly_failed if w._remote_id}:
                         self._publish_remote_dongle_count(remote_id)
@@ -2438,6 +2590,7 @@ class Bridge:
             # stop() also tears down mDNS advertisement
             self._ws_listener.stop()
         with self._workers_lock:
+            self._stopping = True
             workers = list(self._workers)
         # Collect remote IDs before stopping so we can publish zero counts after.
         remote_ids = {w._remote_id for w in workers if w._remote_id}
@@ -2448,5 +2601,8 @@ class Bridge:
         for rid in remote_ids:
             self._publish_remote_dongle_count(rid)
         if self._gateway:
+            self._gateway.publish(
+                self._hub_status_topic, "offline", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS
+            )
             self._gateway.disconnect()
         self._logger.info("WyzeSense2MQTT stopped")

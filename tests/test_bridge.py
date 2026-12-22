@@ -2408,7 +2408,7 @@ def test_resolve_device_paths_directory(tmp_path, sample_config):
     bridge = _make_bridge_for_device_paths(sample_config)
     dongle_dir = tmp_path / "ws2m-dongles"
     dongle_dir.mkdir()
-    sample_config["dongle"] = str(dongle_dir)
+    bridge._dongle_setting = str(dongle_dir)
 
     fake = [str(dongle_dir / "hidraw0"), str(dongle_dir / "hidraw1")]
     with patch("bridge.list_char_devices", return_value=fake) as mock_list:
@@ -2424,7 +2424,7 @@ def test_resolve_device_paths_empty_directory(tmp_path, sample_config):
     bridge = _make_bridge_for_device_paths(sample_config)
     dongle_dir = tmp_path / "ws2m-dongles"
     dongle_dir.mkdir()
-    sample_config["dongle"] = str(dongle_dir)
+    bridge._dongle_setting = str(dongle_dir)
 
     with patch("bridge.list_char_devices", return_value=[]):
         assert bridge._resolve_device_paths() == []
@@ -2433,7 +2433,7 @@ def test_resolve_device_paths_empty_directory(tmp_path, sample_config):
 def test_resolve_device_paths_explicit_file(sample_config):
     """A non-directory absolute path is used as-is."""
     bridge = _make_bridge_for_device_paths(sample_config)
-    sample_config["dongle"] = "/dev/hidraw7"
+    bridge._dongle_setting = "/dev/hidraw7"
     assert bridge._resolve_device_paths() == ["/dev/hidraw7"]
 
 
@@ -2494,6 +2494,7 @@ def test_on_remote_connection_wires_health_callback_on_reconnect(tmp_config_dir,
 
     existing = MagicMock()
     existing.dongle_mac = "REMOTED1"
+    existing._remote_id = "remote-uuid-1"
     bridge._workers = [existing]
 
     transport = MagicMock()

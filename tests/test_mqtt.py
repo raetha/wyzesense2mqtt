@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import TEST_DONGLE_MAC, TEST_HUB_ID
+from sensors import SENSOR_TYPES
 
 # Self-topic root used when calling builder functions directly (independent of the
 # gateway fixture's self_topic_root).  Using a named constant makes it easy to
@@ -546,15 +547,28 @@ def test_publish_dongle_discovery_unique_ids(tmp_config_dir):
         assert component["unique_id"] == f"ws2m_dongle_{TEST_DONGLE_MAC}_{key}"
 
 
-def test_publish_dongle_discovery_local_has_no_availability(tmp_config_dir):
-    """Local dongle discovery payload omits availability (dongle status is enough)."""
+def test_publish_dongle_discovery_local_depends_on_the_hub_only(tmp_config_dir):
+    """A local dongle's connection entity has to stay available to say that the dongle is gone."""
     import json
 
     gw, cfg = _make_gateway()
     gw.publish_dongle_discovery(TEST_DONGLE_MAC, "v1.2.3", TEST_HUB_ID)
 
     payload = json.loads(gw._client.publish.call_args_list[0].kwargs["payload"])
-    assert "availability" not in payload, "Local dongle should not have an availability block"
+    assert payload["availability"] == [{"topic": f"{cfg['self_topic_root']}/hub/{TEST_HUB_ID}/status"}]
+
+
+@pytest.mark.parametrize("sensor_type", [t for t in SENSOR_TYPES if t != "unknown"])
+def test_only_the_main_entity_takes_the_device_name(tmp_config_dir, sensor_type):
+    gw, cfg = _make_gateway()
+    gw.publish_sensor_discovery("AABBCCDD", {"sensor_type": sensor_type}, TEST_DONGLE_MAC, TEST_HUB_ID, True)
+    payload = json.loads(gw._client.publish.call_args_list[0].kwargs["payload"])
+    components = payload["components"]
+    unnamed = {key for key, component in components.items() if component.get("name", "") is None}
+    assert unnamed <= {"state", "alarm_mode"} and len(unnamed) <= 1
+    for key, component in components.items():
+        assert "name" in component or "device_class" in component, f"{key} would be called 'MQTT Sensor'"
+    assert {"topic": f"{cfg['self_topic_root']}/hub/{TEST_HUB_ID}/status"} in payload["availability"]
 
 
 def test_publish_dongle_discovery_remote_has_availability_block(tmp_config_dir):
@@ -1622,7 +1636,7 @@ def test_publish_remote_discovery_has_restart_button(tmp_config_dir):
     assert restart["platform"] == "button"
     assert restart["command_topic"].endswith("/restart/set")
     assert restart["entity_category"] == "config"
-    assert restart["icon"] == "mdi:restart"
+    assert restart["device_class"] == "restart"
 
 
 # ---------------------------------------------------------------------------
@@ -1647,7 +1661,7 @@ def test_publish_hub_discovery_has_restart_button(tmp_config_dir):
     assert restart["platform"] == "button"
     assert restart["command_topic"].endswith("/restart/set")
     assert restart["entity_category"] == "config"
-    assert restart["icon"] == "mdi:restart"
+    assert restart["device_class"] == "restart"
 
 
 # ---------------------------------------------------------------------------

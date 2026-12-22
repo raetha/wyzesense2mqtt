@@ -27,6 +27,8 @@ class SimulatedDongle:
     def __init__(self, mac: str, sensors: list[str]):
         self.mac = mac
         self.sensors = list(sensors)
+        self.path = f"/sim/{mac}"  # where the hub finds it; change it to plug it in elsewhere
+        self.plugged = True
         self.scan_result: tuple[str, int] | None = None  # (mac, type) to pair when a scan starts
         self._host, self._device = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         threading.Thread(target=self._run, daemon=True).start()
@@ -85,6 +87,7 @@ class FakeBroker:
     def __init__(self):
         self.messages: list[tuple[str, str]] = []
         self.callbacks: dict = {}
+        self.will: tuple[str, str] | None = None
         self.subscribed: set[str] = set()
         self.connected_flag = False
 
@@ -93,6 +96,9 @@ class FakeBroker:
 
     def loop_start(self) -> None:
         threading.Thread(target=self.on_connect, args=(self, None, None, 0, None), daemon=True).start()
+
+    def will_set(self, topic, payload=None, qos=0, retain=False) -> None:
+        self.will = (topic, payload)
 
     def subscribe(self, topic, qos=0) -> None:
         self.subscribed.update([topic] if isinstance(topic, str) else [t for t, _ in topic])

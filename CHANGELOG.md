@@ -6,7 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-Makes the remote bridge work, and fixes many ways ws2m could stop responding or lose a sensor's settings.
+Makes the remote bridge work, recovers by itself from USB and broker trouble, and fixes many ways ws2m could stop responding or lose a sensor's settings.
+
+**On upgrade:** some entities get a new display name in Home Assistant (see Changed). Entity IDs stay as they are, so automations and dashboards keep working. If you use the example udev rule, take the [new version](https://github.com/raetha/wyzesense2mqtt/blob/main/examples/99-ws2m-dongles.rules.example), or a container loses sight of your only dongle when it's unplugged.
+
+### Added
+
+- **A dongle that is unplugged or has a USB fault is used again as soon as it's back,** also under another device path, without restarting ws2m. Its sensors are available again right away instead of after their next message. A dongle plugged in while ws2m runs is found as well, and one that can't be opened no longer keeps ws2m from starting with the others.
+- **Everything shows as unavailable in Home Assistant when ws2m isn't running,** also after a crash or a power cut. Before, sensors kept their last state.
+- **Devices come back by themselves after the MQTT broker lost its saved messages,** for example when it restarted without persistence. ws2m had to be restarted for that.
+- **Home Assistant app: an option to accept remotes** (`hub_ws_enabled`). See the app's documentation for the port to open.
+
+### Changed
+
+- **Entity names follow Home Assistant's conventions.** Battery, signal strength, temperature and humidity were all shown with just the device's name; they're now "Front Door Battery" and so on, in Home Assistant's language. The keypad's motion sensor and the Restart buttons are translated too, a dongle's "Connection state" is now "Connectivity", and the hub's "Hub Health" is "Health". Names you gave an entity yourself stay.
+- An environment variable that is set but empty counts as not set, instead of replacing the default with nothing. An empty `WS2M_DONGLE` still means no local dongle.
+- Messages are only sent when something changes: the hub's health was published again every 5 seconds, and piled up while the broker was away.
+- The documentation is corrected throughout, notably the MQTT topics in the [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md), and explains [test builds](https://github.com/raetha/wyzesense2mqtt/blob/main/README.md#test-builds).
 
 ### Fixed
 
@@ -25,12 +41,7 @@ Makes the remote bridge work, and fixes many ways ws2m could stop responding or 
 - **The container turns unhealthy when ws2m hangs,** as documented, and not only when its dongles fail.
 - After a crash or power cut, sensors aren't shown as unavailable because of an old saved state: it's now saved every hour.
 - Chip temperatures below 0 °C are shown correctly.
-
-### Changed
-
-- An environment variable that is set but empty counts as not set, instead of replacing the default with nothing. An empty `WS2M_DONGLE` still means no local dongle.
-- Messages are only sent when something changes: the hub's health was published again every 5 seconds, and piled up while the broker was away.
-- The documentation is corrected throughout, notably the MQTT topics in the [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md), and explains [test builds](https://github.com/raetha/wyzesense2mqtt/blob/main/README.md#test-builds).
+- The log no longer counts every sensor once per dongle, and lists the sensors that were never heard from in one line.
 
 ### Security
 
@@ -43,6 +54,7 @@ Makes the remote bridge work, and fixes many ways ws2m could stop responding or 
 - End-to-end tests run the real hub and remote against a simulated dongle.
 - Test builds are published only when the images change, and are numbered per version.
 - Tests check the workflows' permissions, pinned actions and gate job.
+- Removed the `retrying` dependency.
 
 ## [4.0.3] - 2026-12-22
 

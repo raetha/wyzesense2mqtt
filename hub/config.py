@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-VERSION = "4.0.4"
+VERSION = "4.1.0"
 
 # ---------------------------------------------------------------------------
 # Directory / file name constants
