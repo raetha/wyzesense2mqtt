@@ -1,0 +1,6 @@
+# Exceptions for the vulnerability scan of the images (.github/workflows/build.yml).
+ignore:
+  # Every build takes the newest Python 3.15; fixes listed for a later Python can't be had yet.
+  - package:
+      name: python
+      type: binary

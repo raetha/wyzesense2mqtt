@@ -36,6 +36,8 @@ _shared = pathlib.Path(__file__).resolve().parent.parent / "shared"
 if _shared.is_dir():
     sys.path.insert(0, str(_shared))
 
+from ws2m_version import BUILD  # noqa: E402
+
 
 def _handle_sigterm(signum, frame):
     raise KeyboardInterrupt
@@ -90,7 +92,7 @@ def main() -> None:
         stream=sys.stdout,
     )
     logger = logging.getLogger("ws2m")
-    print("WyzeSense2MQTT remote starting — logs follow")
+    print(f"WyzeSense2MQTT remote {BUILD} starting — logs follow")
 
     from frame_queue import InMemoryFrameQueue
 

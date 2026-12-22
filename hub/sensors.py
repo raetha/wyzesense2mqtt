@@ -214,8 +214,9 @@ class SensorRegistry:
     def mark_stale(self, mac: str, now: float | None = None) -> None:
         """Record when *mac* was first seen orphaned (idempotent)."""
         with self._lock:
-            if mac in self.state:
-                self.state[mac].setdefault("stale_since", now if now is not None else time.time())
+            # A sensor that no dongle has paired may have no state yet
+            entry = self.state.setdefault(mac, _default_state_entry() | {"online": False})
+            entry.setdefault("stale_since", now if now is not None else time.time())
 
     def clear_stale(self, mac: str) -> None:
         """Remove the orphan staleness marker for *mac*."""

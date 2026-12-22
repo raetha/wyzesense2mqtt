@@ -9,7 +9,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `hub/` | The hub: dongles, sensor registry, MQTT and Home Assistant discovery, the WebSocket listener for remotes. `hub/service.sh` is the image's entry point (also reads Home Assistant app options). |
 | `hub/cli/` | `dongle_tool`, `mqtt_tool` ([docs/cli-tools.md](cli-tools.md)). |
 | `remote/` | The remote relay: forwards a dongle's raw frames to a hub over WebSocket. |
-| `shared/` | Code both use (`dongle_protocol.py`, `device_discovery.py`), flat-copied into each image. |
+| `shared/` | Code both use (`dongle_protocol.py`, `device_discovery.py`, `ws2m_version.py`), flat-copied into each image. |
 | `docker/` | `Dockerfile.hub`, `Dockerfile.remote`. |
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
@@ -34,7 +34,7 @@ Dependencies: `hub/requirements.txt` and `remote/requirements.txt` go into the i
 
 | Branch | What goes there | What a push does |
 | --- | --- | --- |
-| `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `hub/config.py` if it isn't tagged yet (`X.Y.Z`; `vX.Y.Z` for 4.0.2 and earlier); resets `dev` to `main`. |
+| `main` | One squash-merged commit per release. Never pushed to directly. | Releases the version in `shared/ws2m_version.py` if it isn't tagged yet (`X.Y.Z`; `vX.Y.Z` for 4.0.2 and earlier); resets `dev` to `main`. |
 | `dev` | Work that's been adopted, ready for the next release, and Dependabot's merges. `## [Unreleased]` in `CHANGELOG.md` is kept up to date here. | Publishes the test images and updates the WS2M Hub (devel) app, if anything in the images changed. |
 | `try/<topic>` | Experiments that may be dropped. Branched from `dev`. | Nothing by itself; open a pull request into `dev` to run CI. |
 
@@ -42,13 +42,13 @@ Day to day:
 
 1. Claude runs `dev`: small, settled changes go straight onto it, and `dev` must stay releasable.
 2. Anything exploratory or larger starts on `try/<topic>` with a pull request into `dev`. If it's adopted, Claude squash-merges it once CI is green; a change that needs the owner's decision waits on its branch. If it's dropped, delete the branch and note the idea in `docs/backlog.md`.
-3. With the first change after a release, `VERSION` in `hub/config.py` moves to the expected next version (what that change calls for under semver), and a later change that calls for more raises it. Test builds carry it.
+3. With the first change after a release, `VERSION` in `shared/ws2m_version.py` moves to the expected next version (what that change calls for under semver), and a later change that calls for more raises it. Test builds carry it.
 4. Each change users would notice adds a line under `## [Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)), written for someone installing ws2m.
 5. Try the test build: `ghcr.io/raetha/ws2m-hub:dev` (or the WS2M Hub (devel) app) after each push to `dev`.
 
 Releasing (only when the owner asks):
 
-1. On a branch `release/X.Y.Z` off `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/X.Y.Z...dev`, `[X.Y.Z]: …/compare/<previous>...X.Y.Z`, where the previous tag is `v4.0.2` for the first release after it), and check `VERSION` in `hub/config.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
+1. On a branch `release/X.Y.Z` off `dev`: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` with a fresh empty `## [Unreleased]` above it, update the compare links at the bottom (`[Unreleased]: …/compare/X.Y.Z...dev`, `[X.Y.Z]: …/compare/<previous>...X.Y.Z`, where the previous tag is `v4.0.2` for the first release after it), and check `VERSION` in `shared/ws2m_version.py` is still right for what's in the release. Check the notes as they'll appear: `python3 scripts/release_notes.py notes X.Y.Z`.
 2. Open a pull request from it into `main` titled "WyzeSense2MQTT X.Y.Z", with the new changelog section as its description.
 3. The owner tries the current test build and squash-merges it. Fixes found meanwhile go to `dev` and are merged into the release branch.
 4. CI on `main` publishes the images, creates the tag `X.Y.Z` (no leading "v" after 4.0.2) and the GitHub release (the changelog section plus install notes, with the hub and remote packages attached), bumps the WS2M Hub app, and resets `dev` to `main` if `dev` has no newer work. If it does, reset by hand once that work is released: `git checkout dev && git reset --hard origin/main && git push --force-with-lease`.
@@ -75,6 +75,10 @@ Repository settings (owner, one time):
 - **Every push to `main`:** `sync-dev`.
 
 Secrets are only used on pushes, never on pull requests.
+
+### Image security
+
+Both images take the newest Alpine packages on every build (`REFRESH` keeps that step out of the build cache) and leave pip out. CI scans each with [Grype](https://github.com/anchore/grype) and fails on any vulnerability that a newer package fixes: usually a Python dependency to update. Exceptions go in `.grype.yaml`, with the reason. A published image isn't rebuilt later, so what's found after a release is fixed by the next one.
 
 ### Test builds
 
