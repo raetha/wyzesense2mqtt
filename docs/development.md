@@ -14,7 +14,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
 | `tools/` | Capture and fuzzing helpers for protocol work. |
-| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the weekly rebuild). |
+| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the monthly rebuild). |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
 ## Setup and everyday loop
@@ -80,13 +80,13 @@ Secrets are only used on pushes, never on pull requests.
 
 Both images take the newest Alpine packages on every build (`REFRESH` keeps that step out of the build cache) and leave pip out. CI scans each with [Grype](https://github.com/anchore/grype) and fails on any vulnerability that a newer package fixes: usually a Python dependency to update. Exceptions go in `.grype.yaml`, with the reason.
 
-**Weekly rebuild** (`.github/workflows/rebuild.yml`, Mondays): builds the latest release again with that day's Alpine packages, Python 3.15 and dependencies' dependencies. The release's code and pinned packages stay the same.
+**Monthly rebuild** (`.github/workflows/rebuild.yml`, on the 1st): builds the latest release again with that day's Alpine packages, Python 3.15 and dependencies' dependencies, and publishes a new test build from `dev`. The release's code and pinned packages stay the same. For an urgent fix, run it by hand.
 
 - If no package changed, nothing is published.
-- Otherwise the new images are tested first: the test suite and `scripts/test_image.sh` on amd64 and arm64, and without the suite on the remote's emulated arm/v7. If that passes, `latest` and `X.Y` move to them, and they also get a name that never moves, `X.Y.Z-r<n>`. If not, the tags stay where they are.
-- `X.Y.Z` always stays the image of the release. The Home Assistant app installs that one, so it gets newer packages with the next release only.
+- Otherwise the new images are tested first: the test suite and `scripts/test_image.sh` on amd64 and arm64, and without the suite on the remote's emulated arm/v7. If that passes, `latest` and `X.Y` move to them, they get a name that never moves, `X.Y.Z.<n>`, and the WS2M Hub app is set to that. (Home Assistant wouldn't offer an update to `X.Y.Z-r<n>`: it counts as older than `X.Y.Z`.) If not, the tags stay where they are.
+- `X.Y.Z` always stays the image of the release.
 - The run's summary lists every package that changed. A failure, or a vulnerability that only a new release can fix (a pinned Python package), opens an issue, and the next good run closes it.
-- To go back, use an earlier `X.Y.Z-r<n>` or `X.Y.Z`. To try a rebuild without publishing, run the workflow with "dry run".
+- To go back, use an earlier `X.Y.Z.<n>` or `X.Y.Z`. To try a rebuild without publishing, run the workflow with "dry run".
 - GitHub switches scheduled workflows off after 60 days without activity in the repository, and says so by email first: re-enable it under Actions.
 
 ### Test builds

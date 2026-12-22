@@ -44,9 +44,9 @@ def test_test_build_only_when_the_images_change(comparison, expected):
 
 
 def test_rebuilds_are_numbered_per_release():
-    tags = ["latest", "4.1", "4.1.0", "4.1.0-dev.7", "4.1.0-r2", "4.1.0-r10", "4.1.01-r50"]
-    assert rebuild.next_rebuild("4.1.0", tags) == "4.1.0-r11"
-    assert rebuild.next_rebuild("4.1.1", tags) == "4.1.1-r1"
+    tags = ["latest", "4.1", "4.1.0", "4.1.0-dev.7", "4.1.0.2", "4.1.0.10", "4.1.01.50"]
+    assert rebuild.next_rebuild("4.1.0", tags) == "4.1.0.11"
+    assert rebuild.next_rebuild("4.1.1", tags) == "4.1.1.1"
 
 
 def test_a_rebuild_lists_what_changed():

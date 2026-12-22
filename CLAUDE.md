@@ -25,7 +25,7 @@ WyzeSense2MQTT (ws2m): a local bridge from WyzeSense USB dongles to Home Assista
 
 ## Hard-won facts
 
-- Home Assistant's Supervisor pulls `<image>:<version>` from the app's `config.yaml`, so every app version must be an image tag that exists (releases `X.Y.Z`, test builds `X.Y.Z-dev.<n>`). Its `image:` can only hold `{arch}`, nothing else in braces.
+- Home Assistant's Supervisor pulls `<image>:<version>` from the app's `config.yaml`, so every app version must be an image tag that exists (releases `X.Y.Z`, their monthly rebuilds `X.Y.Z.<n>`, test builds `X.Y.Z-dev.<n>`). Its `image:` can only hold `{arch}`, nothing else in braces.
 - `hub/service.sh` maps each app option to its `WS2M_*` variable by the same name (`dongle` → `WS2M_DONGLE`). An option the app doesn't send becomes an empty variable, which counts as not set, except that an empty `dongle` means no local dongle.
 - websockets closes a server connection when its handler returns, so `ws_listener` waits for the transport to close. paho ends its network thread if a callback raises, and can't send while one runs: register commands with `MqttGateway.subscribe`, and do anything slow on another thread.
 - An event handler runs on the dongle's own thread, which has to be free to read replies: never call a `Dongle` command from it.
