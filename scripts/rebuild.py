@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Helpers for the weekly rebuild of the released images (.github/workflows/rebuild.yml).
+"""Helpers for the monthly rebuild of the released images (.github/workflows/rebuild.yml).
 
   python3 scripts/rebuild.py plan                    # the version, and the next rebuild's number
   python3 scripts/rebuild.py compare <old> <new>...  # pairs of images: which packages differ
@@ -32,9 +32,12 @@ print(json.dumps(found))
 
 
 def next_rebuild(current: str, tags: list[str]) -> str:
-    """One past the highest <current>-r<n> among *tags*, or 1."""
-    numbers = [int(m[1]) for tag in tags if (m := re.fullmatch(rf"{re.escape(current)}-r(\d+)", tag))]
-    return f"{current}-r{max(numbers, default=0) + 1}"
+    """One past the highest <current>.<n> among *tags*, or 1.
+
+    Home Assistant takes 4.1.0.1 as newer than 4.1.0, so it offers the update; not so 4.1.0-r1.
+    """
+    numbers = [int(m[1]) for tag in tags if (m := re.fullmatch(rf"{re.escape(current)}\.(\d+)", tag))]
+    return f"{current}.{max(numbers, default=0) + 1}"
 
 
 def differences(old: dict[str, str], new: dict[str, str]) -> list[tuple[str, str, str]]:

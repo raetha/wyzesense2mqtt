@@ -49,7 +49,7 @@ Makes the remote bridge work, recovers by itself from USB and broker trouble, an
 ### Security
 
 - **The images contain the security fixes available when they're built:** the newest Alpine packages (including fixes for BusyBox and SQLite), and no pip, whose bundled setuptools has known vulnerabilities. Each build is scanned, and fails on a known vulnerability that has a fix.
-- **Released images get security fixes between releases.** Each week the latest release is rebuilt with current system packages, and once it passes the tests, `latest` and `4.1` point to it. `4.1.0` stays as released, and each rebuild keeps a tag of its own, such as `4.1.0-r1`.
+- **Released images get security fixes between releases.** Each month the latest release is rebuilt with current system packages, and once it passes the tests, `latest` and `4.1` point to it and the Home Assistant app offers it as an update. `4.1.0` stays as released, and each rebuild keeps a tag of its own, such as `4.1.0.1`. The `dev` images are rebuilt too.
 - Updated PyYAML to 6.0.5, which fixes a way to stall it with a crafted file (CVE-2026-142207).
 - A remote's token file is private from the moment it's created.
 
