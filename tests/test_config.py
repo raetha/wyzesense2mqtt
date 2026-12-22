@@ -472,3 +472,51 @@ def test_load_config_rejects_an_unusable_mqtt_host(tmp_config_dir, monkeypatch, 
     monkeypatch.setenv("WS2M_MQTT_HOST", given)
     assert cfg_module.load_config() == (None, None)
     assert "Configuration error: 'mqtt_host'" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Setting types
+# ---------------------------------------------------------------------------
+
+
+def test_text_settings_from_the_environment_stay_text(sample_config, monkeypatch):
+    import config as cfg_module
+
+    monkeypatch.setenv("WS2M_MQTT_PASSWORD", "0012345")
+    monkeypatch.setenv("WS2M_MQTT_USERNAME", "true")
+    monkeypatch.setenv("WS2M_MQTT_PORT", "1884")
+    monkeypatch.setenv("WS2M_HASS_DISCOVERY", "False")
+    cfg, _ = cfg_module.load_config()
+    assert (cfg["mqtt_password"], cfg["mqtt_username"]) == ("0012345", "true")
+    assert (cfg["mqtt_port"], cfg["hass_discovery"]) == (1884, False)
+
+
+def test_empty_environment_variables_count_as_not_set_except_the_dongle(sample_config, monkeypatch):
+    import config as cfg_module
+
+    for name in ("MQTT_PORT", "MQTT_CLIENT_ID", "SELF_TOPIC_ROOT", "HASS_DISCOVERY", "DONGLE"):
+        monkeypatch.setenv(f"WS2M_{name}", "")
+    cfg, _ = cfg_module.load_config()
+    assert cfg["mqtt_port"] == 1883
+    assert cfg["mqtt_client_id"] == sample_config["mqtt_client_id"]
+    assert cfg["hass_discovery"] is True
+    assert cfg["dongle"] == ""
+
+
+def test_an_unusable_value_falls_back_to_the_default(sample_config, monkeypatch, capsys):
+    import config as cfg_module
+
+    monkeypatch.setenv("WS2M_MQTT_PORT", "mqtt")
+    cfg, _ = cfg_module.load_config()
+    assert cfg["mqtt_port"] == 1883
+    assert "'mqtt_port' can't be 'mqtt'" in capsys.readouterr().out
+
+
+def test_a_broken_config_file_is_fatal_and_left_alone(tmp_config_dir, monkeypatch):
+    import config as cfg_module
+
+    path = cfg_module.config_path(cfg_module.MAIN_CONFIG_FILE)
+    with open(path, "w") as f:
+        f.write("mqtt_host: [broker\n")
+    monkeypatch.setenv("WS2M_MQTT_HOST", "broker")
+    assert cfg_module.load_config() == (None, None)

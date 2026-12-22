@@ -9,7 +9,7 @@
 
 Configurable WyzeSense to MQTT Gateway intended for use with Home Assistant or other platforms that use the same MQTT discovery mechanisms. The gateway allows direct local access to [Wyze Sense](https://wyze.com/wyze-sense.html) products without the need for a Wyze Cam or cloud services. This project and its dependencies have no relation to Wyze Labs Inc.
 
-Please submit pull requests against the `dev` branch; see [docs/development.md](docs/development.md).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Special Thanks
 * [HcLX](https://hclxing.wordpress.com) for [WyzeSensePy](https://github.com/HclX/WyzeSensePy), the core library this project forked.
@@ -25,6 +25,8 @@ Please submit pull requests against the `dev` branch; see [docs/development.md](
     - [Docker](#docker)
     - [Remote Bridge (Docker)](#remote-bridge-docker)
     - [Home Assistant App](#home-assistant-app)
+    - [Image tags and security updates](#image-tags-and-security-updates)
+    - [Test builds](#test-builds)
     - [Linux Systemd](docs/linux-systemd-installation.md)
   - [Remote Bridge](#remote-bridge)
   - [Configuration Files](#configuration-files)
@@ -70,13 +72,15 @@ docker compose up -d
 
 **Multiple dongles:** with `dongle: auto` (the default), every connected WyzeSense dongle is used. To pass an arbitrary number of dongles into the container without editing the compose file for each one — and to survive replugging — install the udev rule from `examples/99-ws2m-dongles.rules.example`, which collects all WyzeSense dongles under `/dev/ws2m-dongles/`. Bind mount that folder into the container (see the commented volume and `device_cgroup_rules` lines in the compose example) and either keep `WS2M_DONGLE=auto` or set it to `/dev/ws2m-dongles`.
 
-**Health monitoring:** The container includes a `HEALTHCHECK` that monitors `/tmp/ws2m_healthy`. ws2m writes and periodically touches this file while running normally, and removes it on dongle failure. The container reports as `unhealthy` within ~90 seconds of a dongle failure or process hang. When unhealthy, check `docker logs ws2m-hub` — the failed dongle and all its sensors will also have been published offline to MQTT for automation triggers.
+**When a dongle is lost** (unplugged, or a USB fault), ws2m publishes it and its sensors offline, keeps looking for it every 30 seconds, and uses it again when it's back, also under another device path. A dongle plugged in later is found the same way. In Docker, that needs the container to see the new device: use the udev rule above.
+
+**Health monitoring:** The container's `HEALTHCHECK` turns `unhealthy` within a few minutes when no dongle connected to the hub itself works, or when ws2m hangs. Check `docker logs ws2m-hub` then. Docker only reports the state: it doesn't restart an unhealthy container by itself.
 
 ### Remote Bridge (Docker)
 
 To use WyzeSense USB dongles on a separate machine from the hub, run the `ws2m-remote` image on that machine. The remote forwards raw USB frames to the hub over authenticated WebSockets and relays any number of dongles (`WS2M_DONGLE=auto` detects them all).
 
-**On the hub:** enable the WebSocket listener by setting `hub_ws_enabled: true` in `config.yaml` (or `WS2M_HUB_WS_ENABLED=true` in your hub `.env`). The hub advertises itself via mDNS on the local network by default.
+**On the hub:** enable the WebSocket listener by setting `hub_ws_enabled: true` in `config.yaml` (or `WS2M_HUB_WS_ENABLED=true` in your hub `.env`). The hub also advertises itself via mDNS, which needs host networking: the example's bridge network keeps multicast inside Docker, so set `WS2M_HUB_URL` on the remote, and uncomment the hub's `ports` entry.
 
 **On the remote machine:**
 1. Copy [`examples/remote/docker-compose.yml.example`](examples/remote/docker-compose.yml.example) to `docker-compose.yml` and [`examples/remote/.env.example`](examples/remote/.env.example) to `.env` in the same directory.
@@ -97,12 +101,22 @@ Or add the repository URL manually in **Settings → Apps → App Store → ⋮ 
 https://github.com/raetha/home-assistant-apps
 ```
 
+The app can also be the hub for [remotes](#remote-bridge): turn on its `hub_ws_enabled` option and open its port, as its documentation describes.
+
 1. Plug the WHSB1 into a USB port on the Home Assistant machine.
 2. Install and start the **Mosquitto broker** app, and accept the **MQTT** integration Home Assistant then offers under **Settings → Devices & services**.
 3. Install **WS2M Hub**, leave its MQTT options blank, and start it. Its log should end with `WyzeSense2MQTT ready`.
 4. Under **Settings → Devices & services → MQTT**, open the **WyzeSense Dongle** device and [pair your sensors](#pairing-a-sensor).
 
 The app's **Documentation** tab covers every option and what to check if something doesn't work.
+
+### Image tags and security updates
+
+`latest` (the default) and `4.1` always point to a tested image with recent security fixes: each month the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. `4.1.0` stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0.1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back. The Home Assistant app offers each rebuild as an update.
+
+### Test builds
+
+Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.0.4-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
 
 ### Linux Systemd
 
@@ -116,9 +130,9 @@ The remote bridge lets the hub run on one machine (e.g. your Docker host or Home
 
 1. The **hub** runs with `hub_ws_enabled: true`. The hub advertises itself via mDNS (`_ws2m._tcp.local.`) so remotes on the same network segment can connect without any explicit URL configuration.
 2. The **remote** connects to the hub — automatically via mDNS, or explicitly via `WS2M_HUB_URL`. On first start it generates a stable UUID and attempts to adopt with the hub.
-3. **Adoption** — press the **Enable Remote Pairing** button on the hub device in HA (or publish any payload to `<self_topic_root>/hub/<uuid>/remote_pair`). The hub enters pairing mode for `hub_remote_pairing_seconds` seconds; the `<self_topic_root>/hub/<uuid>/remote_pairing` state shows `active`. The next unauthenticated remote that connects receives a unique token, saved on both sides.
+3. **Adoption** — press the **Enable remote pairing** button on the hub device in HA (or publish any payload to `<self_topic_root>/hub/<uuid>/remote_pair`). The hub enters pairing mode for `hub_remote_pairing_seconds` seconds; the `<self_topic_root>/hub/<uuid>/remote_pairing` state shows `active`. The next unauthenticated remote that connects receives a unique token, saved on both sides.
 4. On subsequent connects the remote presents its token; the hub validates it. No further adoption steps are needed.
-5. On reconnect, each dongle's relay replays its own ring buffer of recent frames (10-second TTL, 500-frame capacity) so brief network disruptions do not lose sensor events. Adoption happens once per remote: the first dongle's connection obtains the token, and every dongle then shares it.
+5. After a dropped connection, each dongle's relay replays the frames of the last 10 seconds (up to 500), so brief network disruptions do not lose sensor events. Adoption happens once per remote: the first dongle's connection obtains the token, and every dongle then shares it.
 
 ### Hub configuration
 
@@ -136,7 +150,7 @@ These settings can also be toggled live from the hub device page in Home Assista
 ### Adopting a remote
 
 1. Start the remote container on the machine with the USB dongle.
-2. In HA, go to the **WyzeSense2MQTT** device page and press **Enable Remote Pairing**. The pairing state sensor shows `active` for 60 seconds (or your configured duration).
+2. In HA, go to the **WyzeSense2MQTT** device page and press **Enable remote pairing**. The pairing state sensor shows `active` for 60 seconds (or your configured duration).
 3. The remote is adopted automatically: its token is saved on both sides. Future restarts reconnect without any further action.
 
 ### Remote environment variables
@@ -159,7 +173,7 @@ Each adopted remote appears in HA as a **WyzeSense Remote `<UUID>`** device link
 - **Remove remote** — button that clears all MQTT topics for this remote and its entire dongle and sensor chain, and deletes the remote's token so it cannot reconnect without re-pairing. Use this after permanently decommissioning a remote so HA removes all related devices cleanly.
 - **Cleanup disconnected dongles** — button that clears MQTT topics and data for dongles relayed by this remote that have failed or disconnected, leaving healthy dongles untouched. Use this when a remote's dongle was physically removed but the remote itself is still running.
 
-Each dongle relayed by a remote appears as its own **WyzeSense Dongle `<MAC>`** device in HA — the same device type as locally-attached dongles — with the same set of entities: **Connection state** (online/offline), **Scan for sensor**, and **Remove sensor**.
+Each dongle relayed by a remote appears as its own **WyzeSense Dongle `<MAC>`** device in HA — the same device type as locally-attached dongles — with the same set of entities: **Connectivity**, **Scan for sensor**, and **Remove sensor**.
 
 Health is strictly scoped: the hub's health entity and container healthcheck reflect only the hub process and its local dongles, and a remote's health reflects only its own dongles. A remote going offline never shows the hub as unhealthy — the remote's device availability and health entities carry that state.
 
@@ -167,7 +181,7 @@ Health is strictly scoped: the hub's health entity and container healthcheck ref
 The gateway uses three config files located in the config directory. Examples of each are below and in the repository.
 
 ### config.yaml
-This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
+This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. An environment variable left empty counts as not set (except `WS2M_DONGLE`, where it means no local dongle). Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
 ```yaml
 mqtt_host: <host>
 mqtt_port: 1883
@@ -202,7 +216,7 @@ log_level: INFO
 | `orphan_retention_days` | `7` | Days an orphaned sensor's config is kept before automatic removal. Orphans show as unavailable and reactivate fully if they return within the window. `0` disables automatic removal. Also adjustable live from the hub device page in HA. |
 | `hub_ws_enabled` | `false` | Enable the WebSocket listener to accept connections from `ws2m-remote` instances. |
 | `hub_ws_port` | `8765` | WebSocket listener port for remote connections. |
-| `hub_remote_pairing_seconds` | `60` | How long remote pairing mode remains active after pressing Enable Remote Pairing. |
+| `hub_remote_pairing_seconds` | `60` | How long remote pairing mode remains active after pressing Enable remote pairing. |
 | `hub_ws_mdns` | `true` | Advertise the hub via mDNS so remotes can auto-discover without `WS2M_HUB_URL`. |
 | `log_level` | `INFO` | Log verbosity: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. Also adjustable live from the hub device page in HA. |
 
@@ -308,6 +322,8 @@ These can also be set directly in `sensors.yaml` and applied via [Reload](#reloa
 The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` binary sensor, and PIN management entities (`PIN count` sensor, `Arm PIN capture` button, `Clear all PINs` button). To add a PIN: press **Arm PIN capture** in HA, then enter the PIN on the physical keypad — ws2m captures it and adds it to the configured list automatically. See [docs/keypad.md](docs/keypad.md) for full setup instructions including entry/exit delay handling.
 
 The **Wyze Video Doorbell V1 Chime** (WCHIME1) creates a `button` entity to trigger playback and `number` entities for ring tone, volume, and repeat count. These settings are adjustable directly from the HA device page and are persisted to `sensors.yaml` automatically. It's a mains-powered accessory, so — unlike other sensor types — it does not get `battery`/`battery_voltage` diagnostic entities; it still gets signal strength and chip temperature.
+
+All entities become unavailable when ws2m stops, and a sensor's also when its dongle is lost or the sensor hasn't been heard from for hours. Without Home Assistant, `<self_topic_root>/hub/<uuid>/status` says `online` or `offline`; the broker sets it to `offline` if ws2m dies.
 
 Discovery uses Home Assistant's device-based MQTT discovery format (one config topic per device, covering all of its entities). See [docs/ha-mqtt-compliance.md](docs/ha-mqtt-compliance.md) for the HA version this was last verified against and notes on the discovery schema and migrations.
 

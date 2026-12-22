@@ -29,13 +29,9 @@ t while gentling prying the battery contact finger up
 * NOTE: The correct TMS and TCK are located in the center of the launchpad. Remove the black jumpers for both. If you use the TMS and TCK that are on the side of the launchpad, loading will 
 not occur!
 
-<insert image>
-
 1. Ensure that the pins touching the M and C pad have enough pressure and are aligned correctly for adequate contact with the 2 pads. It’s also possible that the pin for pad M can contact th
 e 3.3 volts of the batter holder which will result in a failed load.
 2. Try to keep movement to a minimum while the pins are touching the pads
-
-<insert image>
 
 3. Open UniFlash and Connect the USB cable
 4. Click Browse and navigate to where ever you saved your new .bin files, then select the .bin that has the correct MAC address for the sensor being loaded

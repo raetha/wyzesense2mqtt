@@ -20,6 +20,7 @@ if _shared.is_dir():
     sys.path.insert(0, str(_shared))
 
 from config import init_logging, load_config  # noqa: E402
+from ws2m_version import BUILD  # noqa: E402
 
 
 def _handle_sigterm(signum, frame):
@@ -34,7 +35,7 @@ def main() -> None:
     # init_logging defaults to INFO if cfg is None or log_level is absent.
     cfg, _ = load_config()
     logger = init_logging(cfg.get("log_level") if cfg else None)
-    print("WyzeSense2MQTT starting — logs follow")
+    print(f"WyzeSense2MQTT {BUILD} starting — logs follow")
 
     from bridge import Bridge, _mark_unhealthy
 

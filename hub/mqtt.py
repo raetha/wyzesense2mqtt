@@ -86,18 +86,20 @@ and ensures sensible defaults without burdening users with MQTT semantics.
 import json
 import logging
 import sys
+import threading
 import time
 from collections.abc import Callable
 
 import paho.mqtt.client as mqtt
-from config import VERSION, get_migration_value, set_migration_value
+from config import get_migration_value, set_migration_value
 from sensors import BINARY_SENSOR_TYPES, DEVICE_CLASS_OPTIONS, INVERTIBLE_SENSOR_TYPES, SENSOR_TYPES
+from ws2m_version import BUILD
 
 # ---------------------------------------------------------------------------
 # Fixed constants
 # ---------------------------------------------------------------------------
 
-# Discovery schema version — bump when any topic/payload shape changes.
+# Discovery schema version — bump when a release leaves topics behind that have to be cleared.
 DISCOVERY_SCHEMA_VERSION = 2
 
 # Valid log level choices exposed via the HA log_level select entity.
@@ -120,6 +122,11 @@ RETAIN_COMMAND = False
 RETAIN_NUMBER = True
 
 
+def hub_status_topic(cfg: dict, hub_id: str) -> str:
+    """Topic that says whether the hub runs; its last will, so the broker says so after a crash."""
+    return f"{cfg['self_topic_root']}/hub/{hub_id}/status"
+
+
 # ---------------------------------------------------------------------------
 # Per-sensor-type HA MQTT discovery component builders
 #
@@ -127,6 +134,10 @@ RETAIN_NUMBER = True
 # a *fresh* dict of { entity_key: component_payload_dict }.
 # Common fields (unique_id, has_entity_name, value_template) are injected by
 # publish_sensor_discovery after all builders have run.
+#
+# Names: None for the device's main entity (it gets the device's own name), left
+# out where the device class says it all (Home Assistant then uses its own,
+# translated name, such as "Battery"), and sentence case otherwise.
 # ---------------------------------------------------------------------------
 
 
@@ -187,7 +198,6 @@ def _build_leak_sensor_components(sensor_mac: str, sensor: dict, mac_topic: str,
         },
         "temperature": {
             "platform": "sensor",
-            "name": None,
             "device_class": "temperature",
             "state_class": "measurement",
             "unit_of_measurement": "°C",  # leak sensors report in Celsius
@@ -196,7 +206,6 @@ def _build_leak_sensor_components(sensor_mac: str, sensor: dict, mac_topic: str,
         },
         "humidity": {
             "platform": "sensor",
-            "name": None,
             "device_class": "humidity",
             "state_class": "measurement",
             "unit_of_measurement": "%",
@@ -221,7 +230,6 @@ def _build_climate_sensor_components(sensor_mac: str, sensor: dict, mac_topic: s
     return {
         "temperature": {
             "platform": "sensor",
-            "name": None,
             "device_class": "temperature",
             "state_class": "measurement",
             "unit_of_measurement": "°F",  # climate sensors report in Fahrenheit
@@ -230,7 +238,6 @@ def _build_climate_sensor_components(sensor_mac: str, sensor: dict, mac_topic: s
         },
         "humidity": {
             "platform": "sensor",
-            "name": None,
             "device_class": "humidity",
             "state_class": "measurement",
             "unit_of_measurement": "%",
@@ -263,7 +270,9 @@ def _build_keypad_components(sensor_mac: str, sensor: dict, mac_topic: str) -> d
             "name": None,
             "state_topic": mac_topic,
             "command_topic": command_topic,
-            "value_template": "{{ value_json.alarm_mode }}",
+            "value_template": "{{ value_json.alarm_mode | default('') }}",
+            # HA offers every mode it knows unless told which ones the keypad has.
+            "supported_features": ["arm_home", "arm_away", "trigger"],
             "payload_disarm": "disarmed",
             "payload_arm_home": "armed_home",
             "payload_arm_away": "armed_away",
@@ -272,7 +281,6 @@ def _build_keypad_components(sensor_mac: str, sensor: dict, mac_topic: str) -> d
         },
         "motion": {
             "platform": "binary_sensor",
-            "name": "Motion",
             "device_class": "motion",
             "payload_on": "active",
             "payload_off": "inactive",
@@ -282,7 +290,7 @@ def _build_keypad_components(sensor_mac: str, sensor: dict, mac_topic: str) -> d
             "platform": "sensor",
             "name": "PIN count",
             "state_topic": f"{mac_topic}/pin_count",
-            "entity_category": "config",
+            "entity_category": "diagnostic",
         },
         "add_pin": {
             "platform": "button",
@@ -381,7 +389,6 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
     components = {
         "signal_strength": {
             "platform": "sensor",
-            "name": None,
             "device_class": "signal_strength",
             "state_class": "measurement",
             "unit_of_measurement": "dBm",
@@ -412,7 +419,6 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
         }
         components["battery"] = {
             "platform": "sensor",
-            "name": None,
             "device_class": "battery",
             "state_class": "measurement",
             "unit_of_measurement": "%",
@@ -435,7 +441,7 @@ def _build_sensor_action_components(sensor_mac: str, remove_topic: str) -> dict:
             "platform": "button",
             "name": "Remove sensor",
             "entity_category": "config",
-            "device_class": "restart",
+            "icon": "mdi:delete",
             "command_topic": remove_topic,
             "payload_press": sensor_mac,
         },
@@ -496,7 +502,7 @@ def _build_sensor_config_components(sensor_mac: str, sensor: dict, mac_topic: st
 
 
 # Platform types that expose a state value via the shared mac_topic JSON payload —
-# value_template is injected only for these.
+# value_template is injected only for these, unless the entity has its own state_topic.
 # Excluded platforms manage their own state topics or have no state topic:
 #   alarm_control_panel — value_template set explicitly in _build_keypad_components
 #   button              — command-only, no state topic
@@ -556,14 +562,14 @@ def _build_hub_components(self_root: str, hub_id: str) -> dict:
         },
         "remote_pair": {
             "platform": "button",
-            "name": "Enable Remote Pairing",
+            "name": "Enable remote pairing",
             "entity_category": "config",
             "command_topic": f"{self_root}/hub/{hub_id}/remote_pair",
             "payload_press": "pair",
         },
         "remote_pairing": {
             "platform": "sensor",
-            "name": "Remote Pairing",
+            "name": "Remote pairing",
             "entity_category": "diagnostic",
             "state_topic": f"{self_root}/hub/{hub_id}/remote_pairing",
         },
@@ -609,7 +615,7 @@ def _build_hub_components(self_root: str, hub_id: str) -> dict:
         },
         "health": {
             "platform": "binary_sensor",
-            "name": "Hub Health",
+            "name": "Health",
             "entity_category": "diagnostic",
             "state_topic": f"{self_root}/hub/{hub_id}/health",
             "payload_on": "healthy",
@@ -617,9 +623,8 @@ def _build_hub_components(self_root: str, hub_id: str) -> dict:
         },
         "restart": {
             "platform": "button",
-            "name": "Restart",
             "command_topic": f"{self_root}/hub/{hub_id}/restart/set",
-            "icon": "mdi:restart",
+            "device_class": "restart",
             "entity_category": "config",
         },
         "dongle": {
@@ -714,7 +719,6 @@ def _build_dongle_components(self_root: str, dongle_mac: str) -> dict:
     return {
         "connection_state": {
             "platform": "binary_sensor",
-            "name": "Connection state",
             "device_class": "connectivity",
             "entity_category": "diagnostic",
             "payload_on": "online",
@@ -740,8 +744,8 @@ def _build_remote_components(self_root: str, remote_id: str) -> dict:
     """Components for one ws2m-remote device.
 
     The remote device exposes health and a restart button.  Connectivity to
-    the hub is reflected by HA device availability (online/offline) via the
-    LWT on ws2m/remote/<uuid>/status — no separate entity is needed.
+    the hub is reflected by HA device availability (online/offline), which the
+    hub publishes on ws2m/remote/<uuid>/status — no separate entity is needed.
 
     Dongle-specific entities (connection state, scan, remove) live on the
     dongle device (ws2m_dongle_<mac>), which is the same whether the dongle
@@ -768,16 +772,15 @@ def _build_remote_components(self_root: str, remote_id: str) -> dict:
         },
         "restart": {
             "platform": "button",
-            "name": "Restart",
             "command_topic": f"{self_root}/remote/{remote_id}/restart/set",
-            "icon": "mdi:restart",
+            "device_class": "restart",
             "entity_category": "config",
         },
         "remove": {
             "platform": "button",
             "name": "Remove remote",
             "entity_category": "config",
-            "device_class": "restart",
+            "icon": "mdi:delete",
             "command_topic": f"{self_root}/remote/{remote_id}/remove",
             "payload_press": "remove",
         },
@@ -1099,6 +1102,8 @@ class MqttGateway:
         self._config = cfg
         self._logger = logger.getChild("mqtt") if logger else logging.getLogger("ws2m.mqtt")
         self._client: mqtt.Client | None = None
+        self._subscriptions: dict[str, Callable] = {}
+        self._network_thread: int | None = None
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -1109,6 +1114,7 @@ class MqttGateway:
         on_connect: Callable,
         on_disconnect: Callable,
         on_message: Callable,
+        will: tuple[str, str] | None = None,
     ) -> None:
         """Create the paho client, configure callbacks, and begin connecting.
 
@@ -1118,6 +1124,7 @@ class MqttGateway:
             on_connect(client, userdata, flags, reason_code, properties)
             on_disconnect(client, userdata, flags, reason_code, properties)
             on_message(client, userdata, msg)
+        *will* is a (topic, payload) the broker publishes, retained, if the connection is lost.
         """
         cfg = self._config
         self._client = mqtt.Client(
@@ -1126,6 +1133,8 @@ class MqttGateway:
             clean_session=cfg["mqtt_clean_session"],
         )
         self._client.username_pw_set(username=cfg["mqtt_username"], password=cfg["mqtt_password"])
+        if will:
+            self._client.will_set(*will, qos=QOS_STATUS, retain=RETAIN_STATUS)
         self._client.reconnect_delay_set(min_delay=1, max_delay=120)
         self._client.on_connect = on_connect
         self._client.on_disconnect = on_disconnect
@@ -1158,6 +1167,33 @@ class MqttGateway:
             self._client.loop_stop()
             self._client.disconnect()
 
+    def subscribe(self, topic: str, callback: Callable) -> bool:
+        """Route *topic* to *callback*, now and after every reconnect.
+
+        Returns False if that was already the case.  Exceptions in the callback are logged:
+        paho would otherwise let them end its network thread, and with it every later command.
+        """
+        if self._subscriptions.get(topic) == callback:
+            return False
+        self._subscriptions[topic] = callback
+
+        def _guarded(client, userdata, msg) -> None:
+            try:
+                callback(client, userdata, msg)
+            except Exception:
+                self._logger.error(f"Could not handle {msg.payload!r} on {msg.topic}", exc_info=True)
+
+        self.client.message_callback_add(topic, _guarded)
+        if self.is_connected:
+            self.client.subscribe(topic, QOS_COMMAND)
+        return True
+
+    def resubscribe(self) -> None:
+        """Subscribe to every registered topic; called from on_connect, on paho's network thread."""
+        self._network_thread = threading.get_ident()
+        if self._subscriptions:
+            self.client.subscribe([(topic, QOS_COMMAND) for topic in list(self._subscriptions)])
+
     @property
     def client(self) -> mqtt.Client:
         """Raw paho client, for callers that need subscribe/callback_add."""
@@ -1184,6 +1220,8 @@ class MqttGateway:
         retain: bool = RETAIN_DATA,
     ) -> mqtt.MQTTMessageInfo:
         """Publish to *topic*.  Pass payload=None to clear a retained topic."""
+        # Waiting on the network thread would only run into the timeout: it does the sending.
+        wait = wait and threading.get_ident() != self._network_thread
         return _publish(self._client, self._logger, topic, payload, is_json=is_json, wait=wait, qos=qos, retain=retain)
 
     # ------------------------------------------------------------------
@@ -1214,11 +1252,12 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense2MQTT Hub",
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
             },
+            "availability": [{"topic": hub_status_topic(cfg, hub_id)}],
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1254,7 +1293,7 @@ class MqttGateway:
           <hass_topic_root>/device/ws2m_remote_<uuid>/config
 
         The remote device sits between the service device and the dongle(s)
-        it relays.  Availability is tracked via LWT on remote_<uuid>/status.
+        it relays.  The hub publishes its availability on remote/<uuid>/status.
         """
         cfg = self._config
         components = _build_remote_components(cfg["self_topic_root"], remote_id)
@@ -1268,16 +1307,17 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense2MQTT Remote",
                 "name": f"WyzeSense Remote {remote_id[:8]}",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "via_device": f"ws2m_hub_{hub_id}",
             },
             "availability": [
                 {"topic": f"{cfg['self_topic_root']}/remote/{remote_id}/status"},
+                {"topic": hub_status_topic(cfg, hub_id)},
             ],
             "availability_mode": "all",
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1319,12 +1359,14 @@ class MqttGateway:
                 "manufacturer": "Raetha",
                 "model": "WyzeSense Bridge Dongle",
                 "name": f"WyzeSense Dongle {dongle_mac}",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "via_device": via_device,
             },
+            "availability": [{"topic": hub_status_topic(cfg, hub_id)}],
+            "availability_mode": "all",
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1334,11 +1376,10 @@ class MqttGateway:
         # and the remote's connection to the hub.  If the remote drops, all its
         # dongle entities should go unavailable automatically.
         if via_remote_id:
-            payload["availability"] = [
+            payload["availability"] += [
                 {"topic": f"{cfg['self_topic_root']}/dongle/{dongle_mac}/status"},
                 {"topic": f"{cfg['self_topic_root']}/remote/{via_remote_id}/status"},
             ]
-            payload["availability_mode"] = "all"
         topic = f"{cfg['hass_topic_root']}/device/ws2m_dongle_{dongle_mac}/config"
         self.publish(topic, payload, wait=wait, qos=QOS_DISCOVERY, retain=RETAIN_DISCOVERY)
         self._logger.debug(f"Published dongle discovery → {topic}")
@@ -1362,9 +1403,10 @@ class MqttGateway:
         Uses the v2 device-based format:
           <hass_topic_root>/device/wyzesense_<mac>/config
 
-        Sensor availability depends on both the dongle and the service:
+        A sensor is available while it, its dongle and the hub all are:
           - ws2m/sensor/<sensor_mac>/status  — sensor-level heartbeat timeout
           - ws2m/dongle/<mac>/status          — dongle connectivity
+          - ws2m/hub/<hub_id>/status          — the hub itself
 
         The payload's ``components`` block is assembled from four sources:
           1. The sensor-type-specific builder from _COMPONENT_BUILDERS
@@ -1381,7 +1423,8 @@ class MqttGateway:
 
         builder = _COMPONENT_BUILDERS.get(sensor_type)
         if builder is None:
-            self._logger.error(f"No discovery component builder for sensor type {sensor_type!r} ({sensor_mac})")
+            if sensor_type != "unknown":
+                self._logger.error(f"No discovery component builder for sensor type {sensor_type!r} ({sensor_mac})")
             return
 
         mac_topic = f"{cfg['self_topic_root']}/sensor/{sensor_mac}"
@@ -1403,8 +1446,10 @@ class MqttGateway:
         for entity_key, component in components.items():
             component["unique_id"] = f"wyzesense_{sensor_mac}_{entity_key}"
             component["has_entity_name"] = True
-            if component.get("platform") in _STATE_PLATFORMS:
-                component["value_template"] = f"{{{{ value_json.{entity_key} }}}}"
+            if component.get("platform") in _STATE_PLATFORMS and "state_topic" not in component:
+                # Each message carries only some of a sensor's values (a heartbeat has no state):
+                # HA ignores an empty result, and logs a warning for a missing key.
+                component["value_template"] = f"{{{{ value_json.{entity_key} | default('') }}}}"
 
         type_meta = SENSOR_TYPES.get(sensor_type, SENSOR_TYPES["unknown"])
         device_payload = {
@@ -1419,7 +1464,7 @@ class MqttGateway:
             },
             "origin": {
                 "name": "WyzeSense2MQTT",
-                "sw_version": VERSION,
+                "sw_version": BUILD,
                 "support_url": "https://github.com/raetha/wyzesense2mqtt",
             },
             "components": components,
@@ -1427,6 +1472,7 @@ class MqttGateway:
             "availability": [
                 {"topic": f"{cfg['self_topic_root']}/sensor/{sensor_mac}/status"},
                 {"topic": f"{cfg['self_topic_root']}/dongle/{dongle_mac}/status"},
+                {"topic": hub_status_topic(cfg, hub_id)},
             ],
             "availability_mode": "all",
             "qos": QOS_DISCOVERY,

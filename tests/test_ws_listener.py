@@ -345,14 +345,22 @@ class TestHandleConnection:
         listener._handle_connection(ws)  # must not raise
         ws.close.assert_called()
 
-    def test_handle_connection_does_not_close_on_success(self):
-        """On success the WS is handed off; _handle_connection should not close it."""
+    def test_handle_connection_holds_the_connection_until_it_ends(self):
+        """websockets closes the connection when its handler returns."""
+        import threading
+
         token = "my-token"
         listener, on_conn, _ = _build_listener_with_stored_token(token)
         ws = _make_ws([_auth_msg(token=token)])
-        on_conn.return_value = None
-        listener._handle_connection(ws)
+        handler = threading.Thread(target=listener._handle_connection, args=(ws,), daemon=True)
+        handler.start()
+        handler.join(timeout=0.3)
+        assert handler.is_alive()
         ws.close.assert_not_called()
+
+        on_conn.call_args.args[0].close()
+        handler.join(timeout=2)
+        assert not handler.is_alive()
 
     def test_handle_connection_close_exception_is_swallowed(self):
         """If ws.close() raises during auth failure cleanup, _handle_connection must not re-raise."""

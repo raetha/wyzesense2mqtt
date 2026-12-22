@@ -17,9 +17,8 @@ Options:
     --debug         Enable debug logging
     --verbose       Increase log verbosity (combined with --debug)
 
-When 'auto' is used and multiple dongles are detected, an interactive
-prompt lets you select which dongle to use.  The prompt shows the device
-path and any config-derived info (dongle MAC, sensor count) for each.
+When 'auto' is used and multiple dongles are detected, a prompt lets you
+select which one to use.
 """
 
 import argparse
@@ -33,13 +32,12 @@ _pkg_root = __file__.rsplit("/cli", 1)[0]
 sys.path.insert(0, _pkg_root)
 # shared/ holds dongle_protocol and device_discovery in a git clone; Docker
 # images and release packages flatten it into the app dir (no-op there).
-import os as _os  # noqa: E402
-
-_shared = _os.path.join(_os.path.dirname(_pkg_root), "shared")
-if _os.path.isdir(_shared):
+_shared = os.path.join(os.path.dirname(_pkg_root), "shared")
+if os.path.isdir(_shared):
     sys.path.insert(0, _shared)
 
 import dongle_protocol as dp  # noqa: E402
+from device_discovery import find_all_dongle_devices  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Event callback
@@ -343,60 +341,10 @@ _COMMANDS = {
 
 
 def _select_dongle(devices: list[str]) -> str | None:
-    """Present an interactive selection when multiple dongles are detected.
-
-    Shows device path and any config-derived info (MAC, sensor count) for each
-    dongle so the user can identify which one to target without needing to know
-    the hidraw path.  Returns the selected device path, or None on cancel.
-    """
-    import os
-    import sys
-
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-    # Try to load per-dongle config metadata for each device.
-    # We can't know a dongle's MAC without opening it, but if a dongles/<mac>/
-    # directory exists we can match by listing candidates and showing sensor counts.
-    # For now we show what we have: device path + any known dongle dirs from config.
-    dongle_info: list[dict] = []
-    try:
-        import os as _os
-
-        from config import CONFIG_DIR, DONGLES_DIR
-        from sensors import SensorRegistry
-
-        dongles_dir = _os.path.join(CONFIG_DIR, DONGLES_DIR)
-        known_macs: list[str] = []
-        if _os.path.isdir(dongles_dir):
-            known_macs = sorted(_os.listdir(dongles_dir))
-
-        for i, path in enumerate(devices):
-            info: dict = {"path": path, "index": i + 1}
-            # If only one known dongle MAC exists in config, associate it with
-            # the first device (best-effort — we can't map without opening).
-            # When multiple MACs exist we show them separately.
-            if len(known_macs) == 1 and len(devices) == 1:
-                mac = known_macs[0]
-                reg = SensorRegistry(mac)
-                reg.load_sensors()
-                info["mac"] = mac
-                info["sensor_count"] = len(reg.sensors)
-            elif i < len(known_macs):
-                mac = known_macs[i]
-                reg = SensorRegistry(mac)
-                reg.load_sensors()
-                info["mac"] = mac
-                info["sensor_count"] = len(reg.sensors)
-            dongle_info.append(info)
-    except Exception:
-        dongle_info = [{"path": d, "index": i + 1} for i, d in enumerate(devices)]
-
-    print(f"\nFound {len(devices)} WyzeSense dongle(s):\n")
-    for info in dongle_info:
-        line = f"  [{info['index']}]  {info['path']}"
-        if "mac" in info:
-            line += f"  (MAC: {info['mac']}, {info['sensor_count']} sensor(s) in config)"
-        print(line)
+    """Ask which of several detected dongles to use. Returns its device path, or None on cancel."""
+    print(f"\nFound {len(devices)} WyzeSense dongles:\n")
+    for i, path in enumerate(devices, 1):
+        print(f"  [{i}]  {path}")
 
     print()
     while True:
@@ -427,16 +375,7 @@ def main() -> int:
 
     device = args.device
     if device.lower() == "auto":
-        import sys
-
-        sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-        try:
-            from device_discovery import find_all_dongle_devices
-
-            devices = find_all_dongle_devices()
-        except ImportError:
-            devices = []
-
+        devices = find_all_dongle_devices()
         if not devices:
             print("Error: no WyzeSense dongle found automatically. Try --device /dev/hidrawN")
             return 2
@@ -450,8 +389,11 @@ def main() -> int:
     print(f"Opening dongle at {device}…")
     try:
         dongle = dp.open_dongle(device, _on_event, logging.getLogger("ws2m.dongle"))
-    except OSError:
-        print(f"Error: could not open device at {device}")
+    except TimeoutError:
+        print(f"Error: the device at {device} did not answer. Is another program (such as ws2m) using it?")
+        return 2
+    except OSError as exc:
+        print(f"Error: could not open device at {device}: {exc.strerror or exc}")
         return 2
 
     print("Dongle info:")

@@ -6,6 +6,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-22
+
+Makes the remote bridge work, recovers by itself from USB and broker trouble, and fixes many ways ws2m could stop responding or lose a sensor's settings.
+
+**On upgrade:** some entities get a new display name in Home Assistant (see Changed). Entity IDs stay as they are, so automations and dashboards keep working. If you use the example udev rule, take the [new version](https://github.com/raetha/wyzesense2mqtt/blob/main/examples/99-ws2m-dongles.rules.example), or a container loses sight of your only dongle when it's unplugged.
+
+### Added
+
+- **A dongle that is unplugged or has a USB fault is used again as soon as it's back,** also under another device path, without restarting ws2m. Its sensors are available again right away instead of after their next message. A dongle plugged in while ws2m runs is found as well, and one that can't be opened no longer keeps ws2m from starting with the others.
+- **Everything shows as unavailable in Home Assistant when ws2m isn't running,** also after a crash or a power cut. Before, sensors kept their last state.
+- **Devices come back by themselves after the MQTT broker lost its saved messages,** for example when it restarted without persistence. ws2m had to be restarted for that.
+- **Home Assistant app: an option to accept remotes** (`hub_ws_enabled`). See the app's documentation for the port to open.
+
+- **The log says which version is starting,** including the build number of a test build, for the hub and the remote. Home Assistant shows the same on the device pages.
+
+### Changed
+
+- **Entity names follow Home Assistant's conventions.** Battery, signal strength, temperature and humidity were all shown with just the device's name; they're now "Front Door Battery" and so on, in Home Assistant's language. The keypad's motion sensor and the Restart buttons are translated too, a dongle's "Connection state" is now "Connectivity", and the hub's "Hub Health" is "Health". Names you gave an entity yourself stay.
+- An environment variable that is set but empty counts as not set, instead of replacing the default with nothing. An empty `WS2M_DONGLE` still means no local dongle.
+- Messages are only sent when something changes: the hub's health was published again every 5 seconds, and piled up while the broker was away.
+- The documentation is corrected throughout, notably the MQTT topics in the [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md), and explains [test builds](https://github.com/raetha/wyzesense2mqtt/blob/main/README.md#test-builds).
+
+### Fixed
+
+- **Remote bridge: remotes stay connected.** The hub closed each remote's connection right after setting it up, so a remote kept reconnecting and its sensors' events never reached Home Assistant. After a dropped connection a remote's dongle also stayed marked as failed, and its sensors would have been removed as orphans a week later.
+- **Remote bridge: "Remove remote", and turning off the remote listener, no longer remove every other sensor from Home Assistant** until the next restart.
+- **Remote bridge without Docker starts again:** its service script looked for the program where only the Docker image has it.
+- **Remote bridge: a hub with host networking advertises an address remotes can reach** (on Debian it was the machine's own loopback address), and mDNS trouble or a port already in use is reported in the log instead of stopping the hub.
+- **MQTT passwords, user names and client ids made only of digits work,** also with leading zeros. They were read as numbers, and the hub never connected.
+- **Upgrading from 3.x keeps the class (door, window, ...) set in `sensors.yaml`.** It was reset to the default at each sensor's first message.
+- **One malformed packet from a dongle no longer stops that dongle** until ws2m is restarted.
+- **A command or reload that goes wrong no longer stops all later commands.** A `sensors.yaml` with a typo is reported and left alone, and the settings in use are kept; the same goes for `config.yaml` at startup.
+- **Events arrive while pairing.** Pressing **Scan for sensor** held up every message for up to a minute.
+- **A newly paired sensor counts as paired right away.** Until its first event, **Cleanup orphaned sensors** would have removed it. The paired sensors count now also follows pairing and removal.
+- **Keypad: the PIN count appears in Home Assistant,** which had refused it. The alarm panel offers only the modes the keypad has.
+- **Home Assistant's log stays quiet:** each heartbeat of each sensor caused template warnings there.
+- **The container turns unhealthy when ws2m hangs,** as documented, and not only when its dongles fail.
+- After a crash or power cut, sensors aren't shown as unavailable because of an old saved state: it's now saved every hour.
+- Chip temperatures below 0 °C are shown correctly.
+- **Sensors in `sensors.yaml` that no dongle has paired are cleaned up after `orphan_retention_days`,** as documented. They were reported as orphaned every hour and never removed.
+- The log no longer counts every sensor once per dongle, and lists the sensors that were never heard from in one line.
+
+### Security
+
+- **The images contain the security fixes available when they're built:** the newest Alpine packages (including fixes for BusyBox and SQLite), and no pip, whose bundled setuptools has known vulnerabilities. Each build is scanned, and fails on a known vulnerability that has a fix.
+- **Released images get security fixes between releases.** Each month the latest release is rebuilt with current system packages, and once it passes the tests, `latest` and `4.1` point to it and the Home Assistant app offers it as an update. `4.1.0` stays as released, and each rebuild keeps a tag of its own, such as `4.1.0.1`. The `dev` images are rebuilt too.
+- Updated PyYAML to 6.0.5, which fixes a way to stall it with a crafted file (CVE-2026-142207).
+- A remote's token file is private from the moment it's created.
+
+### Internal
+
+- The Docker images run Python 3.15 (was 3.13), and CI tests on it.
+- End-to-end tests run the real hub and remote against a simulated dongle.
+- The test suite also runs inside both built images.
+- Test builds are published only when the images change, and are numbered per version.
+- Tests check the workflows' permissions, pinned actions and gate job.
+- Removed the `retrying` dependency.
+
 ## [4.0.3] - 2026-12-22
 
 Fixes the Home Assistant app's automatic Mosquitto setup, and makes MQTT
@@ -376,7 +434,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...dev
+[4.1.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...4.1.0
 [4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.0...v4.0.1

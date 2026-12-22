@@ -6,10 +6,10 @@ The WyzeSense USB protocol has no official specification — it was reverse engi
 
 ## Before you start
 
-Stop the ws2m bridge before running any capture tool. The bridge holds the HID device open exclusively.
+Stop ws2m before running any capture tool: two programs talking to the dongle at once take each other's replies.
 
-- Docker: `docker stop wyzesense2mqtt`
-- systemd: `sudo systemctl stop wyzesense2mqtt`
+- Docker: `docker stop ws2m-hub`
+- systemd: `sudo systemctl stop ws2m-hub`
 
 ---
 
@@ -75,7 +75,7 @@ When reporting a protocol-related bug, include:
 
 - ws2m version (Docker image tag or `VERSION` in `config.py`)
 - Sensor model and hardware version (printed on the sensor label)
-- Relevant ws2m log section with `log_level: debug` set — look for `unknown:` lines or the sensor MAC
+- Relevant ws2m log section with `log_level: DEBUG` set — look for `unknown:` lines or the sensor MAC
 - HID capture `.bin` if available
 
 See `docs/protocol.md` for the packet format reference.

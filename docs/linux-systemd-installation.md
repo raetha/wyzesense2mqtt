@@ -29,8 +29,11 @@ tar -xzf "ws2m-hub-${VERSION}.tar.gz" -C /opt/ws2m/hub/
 
 ### 3. Install hub dependencies
 
+The service uses a virtual environment named `venv` next to it if there is one:
+
 ```bash
-pip3 install -r /opt/ws2m/hub/requirements.txt
+python3 -m venv /opt/ws2m/hub/venv
+/opt/ws2m/hub/venv/bin/pip install -r /opt/ws2m/hub/requirements.txt
 ```
 
 ### 4. Create the data directory
@@ -54,8 +57,7 @@ Alternatively, set configuration via environment variables (`WS2M_MQTT_HOST`, et
 
 ### 6. Install the systemd service
 
-An example service file is included in the release package at `ws2m-hub.service.example`
-(also available in [`examples/hub/`](../examples/hub/) in the repository). Copy and install it:
+An example service file is included in the release package at `ws2m-hub.service.example` (also available in [`examples/hub/`](../examples/hub/) in the repository). Copy and install it:
 
 ```bash
 sudo cp /opt/ws2m/hub/ws2m-hub.service.example /etc/systemd/system/ws2m-hub.service
@@ -106,7 +108,8 @@ tar -xzf "ws2m-remote-${VERSION}.tar.gz" -C /opt/ws2m/remote/
 ### 3. Install remote dependencies
 
 ```bash
-pip3 install -r /opt/ws2m/remote/requirements.txt
+python3 -m venv /opt/ws2m/remote/venv
+/opt/ws2m/remote/venv/bin/pip install -r /opt/ws2m/remote/requirements.txt
 ```
 
 ### 4. Create the data directory
@@ -117,8 +120,7 @@ mkdir -p /opt/ws2m/remote-data
 
 ### 5. Install the systemd service
 
-An example service file is included in the release package at `ws2m-remote.service.example`
-(also available in [`examples/remote/`](../examples/remote/) in the repository). Copy and install it:
+An example service file is included in the release package at `ws2m-remote.service.example` (also available in [`examples/remote/`](../examples/remote/) in the repository). Copy and install it:
 
 ```bash
 sudo cp /opt/ws2m/remote/ws2m-remote.service.example /etc/systemd/system/ws2m-remote.service

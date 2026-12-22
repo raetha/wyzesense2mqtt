@@ -34,9 +34,10 @@ start as soon as the token is saved.
 Ring buffer
 -----------
 Dongle→hub frames are accumulated in a FrameQueue while forwarding.  The
-first ``handshake_frame_count`` frames are classified as "handshake" (always
-retained); subsequent frames are "event" frames (TTL-limited).  On reconnect
-the buffer is replayed before resuming live forwarding.
+first ``handshake_frame_count`` frames of a connection are classified as
+"handshake" (always retained); subsequent frames are "event" frames
+(TTL-limited).  On reconnect the buffer is replayed before resuming live
+forwarding, and starts empty again.
 
 Identity and adoption
 ---------------------
@@ -323,7 +324,12 @@ class DongleRelay:
     def run(self) -> None:
         """Run the relay.  Blocks until :meth:`stop` is called or interrupted."""
         self._open_hid()
-        self._get_dongle_mac()
+        try:
+            self._get_dongle_mac()
+        except Exception:
+            os.close(self._fd)
+            self._fd = None
+            raise
         self._logger.info(f"Dongle MAC={self._dongle_mac!r}  remote_id={self._remote_id!r}")
         self._connection_loop()
 
@@ -362,8 +368,9 @@ class DongleRelay:
         """Save the hub token to <data_dir>/hub_token, owner-readable only."""
         token_file = self._token_file()
         token_file.parent.mkdir(parents=True, exist_ok=True)
-        token_file.write_text(token)
+        token_file.touch(mode=0o600)
         token_file.chmod(0o600)
+        token_file.write_text(token)
         self._logger.info("Adopted by hub. Token saved to %s", token_file)
 
     # ------------------------------------------------------------------
@@ -474,6 +481,7 @@ class DongleRelay:
             for frame in replay_frames:
                 ws.send(frame)
             ws.send(json.dumps({"type": "replay_done"}))
+        self._queue.clear()
 
         self._fresh_start = False
         self.authenticated.set()
@@ -654,6 +662,9 @@ class Remote:
     # auth until adoption completes).
     ADOPTION_WAIT_SECONDS = 300.0
 
+    # How long to wait before starting a relay again whose dongle couldn't be opened or didn't answer.
+    RELAY_RETRY_SECONDS = 30.0
+
     def __init__(
         self,
         *,
@@ -769,12 +780,16 @@ class Remote:
                 t.join()
 
     def _run_relay(self, relay: DongleRelay) -> None:
-        try:
-            relay.run()
-        except Exception:
-            self._logger.error(f"Relay for {relay._device} exited with error", exc_info=True)
-        finally:
-            relay.dongle_ok = False
+        while not self._stop.is_set():
+            try:
+                relay.run()
+            except Exception as exc:
+                self._logger.error(
+                    f"Relay for {relay._device} failed: {exc} — trying again in {self.RELAY_RETRY_SECONDS:.0f}s"
+                )
+            finally:
+                relay.dongle_ok = False
+            self._stop.wait(self.RELAY_RETRY_SECONDS)
 
     def _harden_existing_token_permissions(self) -> None:
         """Fix permissions on a hub_token file saved before 4.0.1.

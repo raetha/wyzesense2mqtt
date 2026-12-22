@@ -6,8 +6,8 @@
   python3 scripts/release_notes.py notes <version>  # release notes: that changelog section + install text
   python3 scripts/release_notes.py notes Unreleased # what's on dev but not released yet
 
-The version is VERSION in hub/config.py (hub and remote release together, tagged
-v<version>). CI runs `check` and `plan` on every push and pull request, and
+The version is VERSION in shared/ws2m_version.py (hub and remote release together, tagged
+<version>; v<version> up to 4.0.2). CI runs `check` and `plan` on every push and pull request, and
 `notes` for the GitHub release a push to main creates (.github/workflows/build.yml).
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = ROOT / "CHANGELOG.md"
-CONFIG = ROOT / "hub" / "config.py"
+CONFIG = ROOT / "shared" / "ws2m_version.py"
 GITHUB = "https://github.com/raetha/wyzesense2mqtt"
 
 # "## [4.0.1] — 2026-07-29" (older sections) or "## [4.0.2] - 2026-11-10"; "## [Unreleased]"
@@ -77,7 +77,7 @@ def check(release: bool) -> None:
         problems.append(f"CHANGELOG.md's {current} section has no date ('## [{current}] - YYYY-MM-DD')")
     elif release and current not in have:
         problems.append(
-            f"CHANGELOG.md has no dated section for {current} (VERSION in hub/config.py): "
+            f"CHANGELOG.md has no dated section for {current} (VERSION in shared/ws2m_version.py): "
             "date it in the release pull request"
         )
     if problems:
@@ -102,7 +102,8 @@ def notes(name: str) -> None:
         sys.exit(f"CHANGELOG.md has no section [{name}]")
     body = have[name][1] or "No changes recorded."
     if name == "Unreleased":
-        print(body)
+        # Links to documentation that is still only on dev
+        print(body.replace(f"{GITHUB}/blob/main/", f"{GITHUB}/blob/dev/"))
         return
     minor = ".".join(name.split(".")[:2])
     print(f"""{body}

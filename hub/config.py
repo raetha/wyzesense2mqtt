@@ -14,8 +14,6 @@ from urllib.parse import urlsplit
 
 import yaml
 
-VERSION = "4.0.3"
-
 # ---------------------------------------------------------------------------
 # Directory / file name constants
 # ---------------------------------------------------------------------------
@@ -130,8 +128,11 @@ def read_yaml(path: str, logger: logging.Logger | None = None) -> dict | None:
     """Read and parse a YAML file. Returns None on any error."""
     try:
         with open(path) as f:
-            return yaml.safe_load(f)
-    except OSError as err:
+            data = yaml.safe_load(f)
+        if data is not None and not isinstance(data, dict):
+            raise yaml.YAMLError("expected 'name: value' lines")
+        return data or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
         msg = f"Could not read file '{path}': {err}"
         if logger:
             logger.error(msg)
@@ -165,6 +166,28 @@ def write_yaml(path: str, data: dict, logger: logging.Logger | None = None) -> b
 # ---------------------------------------------------------------------------
 # Config loading
 # ---------------------------------------------------------------------------
+
+
+def _typed(value, default):
+    """Return *value* (from YAML or an environment variable) as the type of the setting's *default*.
+
+    Text settings stay text, so a password like "0012345" or "true" isn't read as a number or boolean.
+    """
+    if value is None:
+        return default
+    if isinstance(default, bool):
+        text = str(value).strip().lower()
+        if text in ("true", "yes", "on", "1"):
+            return True
+        if text in ("false", "no", "off", "0"):
+            return False
+        raise ValueError(value)
+    if isinstance(default, int):
+        number = float(value)
+        return int(number) if number.is_integer() else number
+    if default is None and str(value).lower() == "none":
+        return None
+    return str(value)
 
 
 def _split_mqtt_host(cfg: dict) -> str | None:
@@ -219,6 +242,9 @@ def load_config(logger: logging.Logger | None = None) -> tuple[dict | None, dict
 
     if os.path.isfile(cfg_path):
         config_from_file = read_yaml(cfg_path, logger)
+        if config_from_file is None:
+            # Fatal, or the defaults would be saved over a file with one typo in it.
+            return None, None
         if config_from_file:
             # Drop keys that were removed in 4.0 so they don't persist
             for key in _REMOVED_KEYS:
@@ -231,30 +257,25 @@ def load_config(logger: logging.Logger | None = None) -> tuple[dict | None, dict
                     config_from_file.pop(old_key, None)
             cfg.update(config_from_file)
 
-    def _coerce(val: str):
-        lower = val.lower()
-        if lower == "true":
-            return True
-        if lower == "false":
-            return False
-        if lower == "none":
-            return None
-        try:
-            return int(val)
-        except ValueError:
-            pass
-        try:
-            return float(val)
-        except ValueError:
-            pass
-        return val
-
     for env_key, env_val in os.environ.items():
         lower = env_key.lower()
         if lower.startswith("ws2m_") and lower != "ws2m_data_dir":
             key = lower[len("ws2m_") :]
-            if key in cfg:
-                cfg[key] = _coerce(env_val)
+            # An empty variable (a blank line in .env, an app option left empty) means "not set",
+            # except for the dongle, where it means no local dongle.
+            if key in cfg and (env_val or key == "dongle"):
+                cfg[key] = env_val
+
+    for key, default in DEFAULT_CONFIG.items():
+        try:
+            cfg[key] = _typed(cfg[key], default)
+        except ValueError:
+            msg = f"Configuration error: '{key}' can't be {cfg[key]!r}; using {default!r}."
+            if logger:
+                logger.error(msg)
+            else:
+                print(msg)
+            cfg[key] = default
 
     # Validate required fields
     if not cfg.get("mqtt_host"):

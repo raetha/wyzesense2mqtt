@@ -2,11 +2,12 @@ name: Build and publish
 # Branches (docs/development.md -> "Branches and releases"): work lands on `dev`, and
 # each release is one squash-merged pull request from `dev` into `main`.
 # Every push and pull request: changelog check, ruff, byte-compile, tests; both images built
-# for every platform (not published) and smoke-tested.
-# Push to dev: publishes the test images (ghcr.io/raetha/ws2m-hub and ws2m-remote, tags
-# `dev`, `devel` and `<version>-dev.<run>`) and tells raetha/home-assistant-apps, whose
-# WS2M Hub (devel) app then installs `<version>-dev.<run>`.
-# Push to main: if hub/config.py's VERSION isn't tagged yet (`<version>`, or `v<version>` for
+# for every platform (not published), smoke-tested and scanned for known vulnerabilities.
+# Push to dev that changes what the images contain (or a manual run on dev): publishes the
+# test images (ghcr.io/raetha/ws2m-hub and ws2m-remote, tags `dev`, `devel` and
+# `<version>-dev.<n>`, see scripts/dev_build.py) and tells raetha/home-assistant-apps, whose
+# WS2M Hub (devel) app then installs `<version>-dev.<n>`.
+# Push to main: if shared/ws2m_version.py's VERSION isn't tagged yet (`<version>`, or `v<version>` for
 # 4.0.2 and earlier), publishes the release images (`<version>`, `<major>.<minor>`, `latest`), the tag and GitHub release
 # (notes from CHANGELOG.md, hub and remote packages attached), tells the app repository,
 # then resets `dev` to `main` (sync-dev) if `dev` has nothing newer.
@@ -15,6 +16,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,6 +34,8 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
+      publish_test: ${{ steps.test_build.outputs.publish }}
+      test_version: ${{ steps.test_build.outputs.test_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +43,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.15"
 
       # On dev VERSION is the expected next one, undated until the release pull request; into and
       # on main it must have its dated section.
@@ -69,6 +73,15 @@ jobs:
       - name: Tests
         run: pytest -q
 
+      # Also run on pull requests, where nothing uses the answer, so a problem in it shows there.
+      - name: Is there a test build to publish?
+        id: test_build
+        if: github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'yes' || '' }}
+        run: python3 scripts/dev_build.py --github ${FORCE:+--force}
+
   # Builds what `images` publishes, so a change that breaks an image can't merge or be published.
   image-checks:
     runs-on: ubuntu-24.04
@@ -96,6 +109,7 @@ jobs:
           file: docker/Dockerfile.${{ matrix.part }}
           platforms: ${{ matrix.platforms }}
           push: false
+          build-args: REFRESH=${{ github.run_id }}
           cache-from: type=gha,scope=ws2m-${{ matrix.part }}
           cache-to: type=gha,scope=ws2m-${{ matrix.part }},mode=max,ignore-error=true
 
@@ -105,6 +119,8 @@ jobs:
           context: .
           file: docker/Dockerfile.${{ matrix.part }}
           load: true
+          build-args: REFRESH=${{ github.run_id }}
+          cache-from: type=gha,scope=ws2m-${{ matrix.part }}
           tags: ws2m-${{ matrix.part }}:test
 
       - name: Smoke-test it
@@ -112,11 +128,22 @@ jobs:
           PART: ${{ matrix.part }}
         run: scripts/test_image.sh "$PART" "ws2m-$PART:test"
 
+      # Fails on any vulnerability that a newer package fixes (exceptions: .grype.yaml).
+      - name: Scan it for known vulnerabilities
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ws2m-${{ matrix.part }}:test
+          only-fixed: true
+          severity-cutoff: negligible
+          fail-build: true
+          output-format: table
+
   images:
     needs: [checks, image-checks]
     if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/dev' || (github.ref == 'refs/heads/main' && needs.checks.outputs.release == 'true'))
+      github.event_name != 'pull_request' &&
+      ((github.ref == 'refs/heads/dev' && needs.checks.outputs.publish_test == 'true') ||
+      (github.ref == 'refs/heads/main' && needs.checks.outputs.release == 'true'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -143,12 +170,13 @@ jobs:
         id: tags
         env:
           VERSION: ${{ needs.checks.outputs.version }}
+          TEST_VERSION: ${{ needs.checks.outputs.test_version }}
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             tags="$VERSION ${VERSION%.*} latest"
           else
             # `devel` is the test tag from before the branch was renamed; kept so existing pulls still update
-            tags="dev devel $VERSION-dev.$GITHUB_RUN_NUMBER"
+            tags="dev devel $TEST_VERSION"
           fi
           {
             echo "list<<EOF"
@@ -170,7 +198,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.title }}
             org.opencontainers.image.description=${{ matrix.description }}
-            org.opencontainers.image.version=${{ needs.checks.outputs.version }}
+            org.opencontainers.image.version=${{ github.ref == 'refs/heads/main' && needs.checks.outputs.version || needs.checks.outputs.test_version }}
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -187,11 +215,15 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
+          # The same REFRESH as in image-checks: what was scanned there is what's published
+          build-args: |
+            REFRESH=${{ github.run_id }}
+            BUILD_VERSION=${{ github.ref == 'refs/heads/main' && needs.checks.outputs.version || needs.checks.outputs.test_version }}
           cache-from: type=gha,scope=${{ matrix.name }}
 
   release:
     needs: [checks, images]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.checks.outputs.release == 'true'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.checks.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -208,7 +240,7 @@ jobs:
           for part in hub remote; do
             pkg="$RUNNER_TEMP/ws2m-$part"
             mkdir -p "$pkg"
-            cp -r "$part/." shared/. "$pkg/"
+            cp -R "$part/." shared/. "$pkg/"
             cp "examples/$part/ws2m-$part.service.example" "$pkg/"
             tar -czf "ws2m-$part-$VERSION.tar.gz" -C "$pkg" .
           done
@@ -228,7 +260,7 @@ jobs:
   notify-ha-apps:
     needs: [checks, images, release]
     if: >-
-      always() && github.event_name == 'push' && needs.images.result == 'success' &&
+      always() && github.event_name != 'pull_request' && needs.images.result == 'success' &&
       (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ubuntu-24.04
     steps:
@@ -236,6 +268,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.HA_APPS_PAT }}
           VERSION: ${{ needs.checks.outputs.version }}
+          TEST_VERSION: ${{ needs.checks.outputs.test_version }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::HA_APPS_PAT is not set: the app repository was not told about this build"
@@ -244,7 +277,7 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             event=ws2m-release; app_version="$VERSION"
           else
-            event=ws2m-dev; app_version="$VERSION-dev.$GITHUB_RUN_NUMBER"
+            event=ws2m-dev; app_version="$TEST_VERSION"
           fi
           gh api repos/raetha/home-assistant-apps/dispatches \
             -f event_type="$event" -f "client_payload[version]=$app_version"
@@ -253,22 +286,37 @@ jobs:
   sync-dev:
     needs: [checks, release]
     if: >-
-      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
       needs.checks.result == 'success' &&
       (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Reset dev to main if they match
+      # Everything on dev was released: it has main's files, or it's part of the pull request just
+      # merged (one from a release branch, which dates the changelog on top of dev).
+      - name: Reset dev to main if everything on it was released
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           git rev-parse -q --verify origin/dev >/dev/null || { echo "no dev branch"; exit 0; }
+          released=false
           if git diff --quiet origin/main origin/dev; then
+            released=true
+          else
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty')
+            if [ -n "$pr" ] && git fetch -q origin "refs/pull/$pr/head" &&
+              git merge-base --is-ancestor origin/dev FETCH_HEAD; then
+              released=true
+            fi
+          fi
+          if [ "$released" = true ]; then
             git push --force origin origin/main:refs/heads/dev
             echo "dev reset to main"
           else
@@ -289,4 +337,4 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then exit 1; fi
+          case "$RESULTS" in *'"failure"'* | *'"cancelled"'*) exit 1 ;; esac
