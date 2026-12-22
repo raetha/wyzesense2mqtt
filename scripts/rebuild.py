@@ -21,6 +21,8 @@ INVENTORY = """
 import importlib.metadata, json, platform, re, subprocess
 found = {"python": platform.python_version()}
 for line in subprocess.check_output(["apk", "info", "-v"], text=True).split():
+    if line.startswith("."):  # a group of packages (.python-rundeps), numbered by date
+        continue
     name, package_version = re.fullmatch(r"(.+?)-(\\d[^-]*-r\\d+)", line).groups()
     found[f"{name} (Alpine)"] = package_version
 for package in importlib.metadata.distributions():
@@ -45,7 +47,7 @@ def differences(old: dict[str, str], new: dict[str, str]) -> list[tuple[str, str
 
 def _inventory(image: str) -> dict[str, str]:
     command = ["docker", "run", "--rm", "--entrypoint", "python3", image, "-c", INVENTORY]
-    return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
+    return json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout)
 
 
 def _append(variable: str, text: str) -> None:
