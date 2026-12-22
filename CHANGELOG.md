@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-22
+
 Makes the remote bridge work, recovers by itself from USB and broker trouble, and fixes many ways ws2m could stop responding or lose a sensor's settings.
 
 **On upgrade:** some entities get a new display name in Home Assistant (see Changed). Entity IDs stay as they are, so automations and dashboards keep working. If you use the example udev rule, take the [new version](https://github.com/raetha/wyzesense2mqtt/blob/main/examples/99-ws2m-dongles.rules.example), or a container loses sight of your only dongle when it's unplugged.
@@ -426,7 +428,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...dev
+[4.1.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...4.1.0
 [4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.0...v4.0.1
