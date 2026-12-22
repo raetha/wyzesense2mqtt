@@ -112,7 +112,7 @@ The app's **Documentation** tab covers every option and what to check if somethi
 
 ### Image tags and security updates
 
-`latest` (the default) and `4.1` always point to a tested image with recent security fixes: each week the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. `4.1.0` stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0-r1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back.
+`latest` (the default) and `4.1` always point to a tested image with recent security fixes: each month the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. `4.1.0` stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0.1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back. The Home Assistant app offers each rebuild as an update.
 
 ### Test builds
 
