@@ -25,6 +25,7 @@ Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
     - [Docker](#docker)
     - [Remote Bridge (Docker)](#remote-bridge-docker)
     - [Home Assistant App](#home-assistant-app)
+    - [Image tags and security updates](#image-tags-and-security-updates)
     - [Test builds](#test-builds)
     - [Linux Systemd](docs/linux-systemd-installation.md)
   - [Remote Bridge](#remote-bridge)
@@ -108,6 +109,10 @@ The app can also be the hub for [remotes](#remote-bridge): turn on its `hub_ws_e
 4. Under **Settings → Devices & services → MQTT**, open the **WyzeSense Dongle** device and [pair your sensors](#pairing-a-sensor).
 
 The app's **Documentation** tab covers every option and what to check if something doesn't work.
+
+### Image tags and security updates
+
+`latest` (the default) and `4.1` always point to a tested image with recent security fixes: each week the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. `4.1.0` stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0-r1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back.
 
 ### Test builds
 

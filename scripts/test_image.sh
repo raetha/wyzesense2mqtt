@@ -4,7 +4,8 @@
 # hub:    the CLI tools load, and with a Home Assistant app's blank MQTT options the
 #         entry point gets the broker from a stand-in Supervisor; options reach the hub.
 # remote: the relay and its dependencies load.
-# both:   the health check tells a running service from a stopped or hung one.
+# both:   the health check tells a running service from a stopped or hung one, and the test
+#         suite passes with the image's own Python and packages (not with QUICK=1).
 set -euo pipefail
 
 part=${1:?usage: test_image.sh hub|remote <image>}
@@ -26,6 +27,23 @@ check_health() {
     ' >&2
 }
 check_health
+
+# What the image lacks (pytest, and for the remote what the hub's side of the tests needs) is added
+# from outside; everything it has is its own.
+run_test_suite() {
+    local root deps wanted
+    root=$(cd "$(dirname "$0")/.." && pwd)
+    deps=$(mktemp -d)
+    wanted=$(grep '^pytest==' "$root/requirements-dev.txt")
+    if [ "$part" = remote ]; then
+        wanted="$wanted $(grep -E '^(paho-mqtt|PyYAML)==' "$root/hub/requirements.txt" | tr '\n' ' ')"
+    fi
+    # shellcheck disable=SC2086
+    python3 -m pip install -q --disable-pip-version-check --target "$deps" $wanted
+    docker run --rm --entrypoint python3 -v "$root:/src:ro" -v "$deps:/deps:ro" -w /src \
+        -e PYTHONPATH=/deps -e PYTHONDONTWRITEBYTECODE=1 "$image" -m pytest -q -p no:cacheprovider -o addopts=--tb=short
+}
+[ -n "${QUICK:-}" ] || run_test_suite
 
 if [ "$part" = remote ]; then
     py __main__.py --help > /dev/null
