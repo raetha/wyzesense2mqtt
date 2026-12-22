@@ -8,7 +8,7 @@ Primary sources:
 - PR #63 (drinfernoo): keypad HMS events
 - PR #82 (HclX): chime play command
 
-All implementation lives in `hub/dongle_protocol.py`.
+The implementation is `shared/dongle_protocol.py`.
 
 ---
 
@@ -76,7 +76,7 @@ Endianness: big-endian for all multi-byte integers.
 | Get Sensor List       | `0x5330` | `[count]`                                      | `0x5331` × N — one 8-byte MAC per response |
 | Delete All Sensors    | `0x533F` | None                                           | `0x5340` — `[0xFF]` |
 | Play Chime            | `0x5370` | 8-byte MAC + `[ring_id, repeat_count, volume]` | `0x5371` — empty |
-| Send Keypad Event     | `0x5353` | see §7.3                                       | none |
+| Send Keypad Event     | `0x5353` | see §7.1                                       | none |
 
 ### 3.3 Async Notifications (0x53 — dongle→host; host must ACK each)
 
@@ -147,7 +147,7 @@ Used for V1 contact, motion, and climate sensors. 18-byte common header followed
 | `0x0E` | `switchv2`  | V2 contact sensor |
 | `0x0F` | `motionv2`  | V2 motion sensor |
 
-### 5.2 Alarm & Heartbeat Event Data (`0xA1` / `0xA2`) — 8 bytes, format `>BBBBBHB`
+### 5.2 Alarm & Heartbeat Event Data (`0xA1` / `0xA2`) — 8 bytes, format `>bBBBBHB`
 
 ```
 [0]     Die temperature (°C, signed) — on-chip AON_BATMON:TEMP register
@@ -159,28 +159,28 @@ Used for V1 contact, motion, and climate sensors. 18-byte common header followed
 [7]     Signal strength — unsigned RSSI, dongle-appended; dBm = -raw
 ```
 
-**State at offset 4, not offset 2.** Earlier documentation had this wrong; confirmed by `struct.unpack_from(">BBBBBHB", data)` from the Python reference.
+**State is at offset 4,** not offset 2 as some other descriptions of the protocol have it.
 
 **Heartbeat (`0xA1`):** State field is not semantically used; die_temp, battery, sequence, and RSSI are valid.
 
-### 5.3 Climate Event Data (`0xE8`) — 10 bytes, format `>BBBBBBBBBB`
+### 5.3 Climate Event Data (`0xE8`) — 10 bytes, format `>bBBBBBBBBB`
 
 ```
 [0]     Die temperature (°C) — AON_BATMON:TEMP
 [1]     Battery raw — same encoding as §5.2
 [2]     Unknown
 [3]     Unknown
-[4]     Temperature integer part (°C)
-[5]     Temperature decimal part (÷100 for fractional °C)
+[4]     Temperature integer part
+[5]     Temperature decimal part (÷100)
 [6]     Humidity (%)
 [7]     Unknown
 [8]     Sequence (1 byte for climate)
 [9]     Signal strength — dongle-appended; dBm = -raw
 ```
 
-**Signal strength is at offset 9, not 7.** Earlier implementations read the wrong byte.
+**Signal strength is at offset 9,** not 7 as in the alarm event.
 
-Temperature decoding: `temp_C = temp_hi + (temp_lo / 100.0)`
+Temperature decoding: `temp = temp_hi + (temp_lo / 100.0)`, in °F from the climate sensor ([#85](https://github.com/raetha/wyzesense2mqtt/issues/85)) and in °C from the leak sensor. Whether and how the climate sensor reports temperatures below 0 °F isn't known.
 
 ---
 
@@ -249,7 +249,7 @@ Payload: 8-byte ASCII MAC + `[ring_id, repeat_count, volume]`
 - `repeat_count`: `0x01`–`0xFF` — number of repetitions
 - `volume`: `0x01` (quiet) – `0x09` (max); clamped by ws2m
 
-### 7.3 Keypad Feedback Command (`0x5353`)
+### 7.1 Keypad Feedback Command (`0x5353`)
 
 Drives the keypad display and LEDs to reflect the current alarm system state. Payload layout confirmed from AK5nowman/WyzeSense C#:
 
@@ -274,7 +274,7 @@ All sensors except the keypad report battery via the CC1310's `AON_BATMON:BAT` r
 voltage_V = raw_byte / 32.0       (0.03125 V per unit)
 ```
 
-This was previously documented as a percentage — it is not. The raw value happens to be numerically close to percentage for 3V batteries near full charge, but the correct interpretation is voltage.
+It is not a percentage, although the raw value happens to be close to one for a 3V battery near full charge.
 
 ### 8.2 Per-Sensor Battery Chemistry
 

@@ -161,8 +161,6 @@ DEVICE_CLASS_OPTIONS: dict[str, list[str]] = {
 }
 
 
-# How far back to look for "fresh" state data on startup (seconds).
-# State older than this is discarded to avoid showing stale availability.
 def _default_state_entry() -> dict:
     return {"last_seen": time.time(), "online": True}
 
@@ -266,9 +264,16 @@ class SensorRegistry:
                 self.sensors = {}
             return False
 
-        data = read_yaml(path, self._logger) or {}
+        data = read_yaml(path, self._logger)
+        if data is None:
+            # Never carry on without it: the next save would overwrite the user's file.
+            raise RuntimeError(f"{path} could not be read; fix it (the reason is logged above) and try again")
+        bad = [mac for mac, entry in data.items() if not isinstance(entry, dict)]
+        if bad:
+            raise RuntimeError(f"{path}: the entries for {bad} have no settings; add some or remove them")
         with self._lock:
-            self.sensors = data
+            # An unquoted MAC made only of digits is read as a number.
+            self.sensors = {str(mac): entry for mac, entry in data.items()}
         self._log("info", f"Loaded {len(self.sensors)} sensor(s) from {path}")
 
         # Back-fill defaults and migrate legacy fields
@@ -349,9 +354,10 @@ class SensorRegistry:
         self._log("info", f"Updating sensor type for {mac}: {sensor_type}")
         self.sensors[mac]["sensor_type"] = sensor_type
         type_meta = SENSOR_TYPES.get(sensor_type, {})
-        if "device_class" in type_meta:
-            # Only reset class to type default if the user hasn't overridden it
-            # via the HA device_class select entity (i.e. class == old type default).
+        # Keep a class the user chose (3.x files have a class but no type) if it suits the type.
+        if "device_class" in type_meta and self.sensors[mac].get("class") not in DEVICE_CLASS_OPTIONS.get(
+            sensor_type, []
+        ):
             self.sensors[mac]["class"] = type_meta["device_class"]
         self.save_sensors()
         return True
@@ -548,8 +554,7 @@ class SensorRegistry:
 
         Called when dongle.list() failed; ensures the dongle's sensors keep
         state entries so availability checks can run even without a current
-        paired-sensor list.  (State entries normally imply ownership, so this
-        mainly re-creates entries lost to the stale-state discard on load.)
+        paired-sensor list.
         """
         with self._lock:
             for mac in self.sensors:

@@ -1,7 +1,12 @@
 #!/bin/sh
 set -e
 
-DATA_DIR="${WS2M_DATA_DIR:-/app/data}"
-mkdir -p "$DATA_DIR"
+SCRIPT_DIR=$( cd "$( dirname "$0" )" >/dev/null 2>&1 && pwd )
+VIRTUAL_ENV=$SCRIPT_DIR/venv
+if [ -d "$VIRTUAL_ENV" ]; then
+    export VIRTUAL_ENV
+    PATH="$VIRTUAL_ENV/bin:$PATH"
+    export PATH
+fi
 
-exec python3 /app/__main__.py "$@"
+exec python3 "$SCRIPT_DIR/__main__.py" "$@"

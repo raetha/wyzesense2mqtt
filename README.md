@@ -9,7 +9,7 @@
 
 Configurable WyzeSense to MQTT Gateway intended for use with Home Assistant or other platforms that use the same MQTT discovery mechanisms. The gateway allows direct local access to [Wyze Sense](https://wyze.com/wyze-sense.html) products without the need for a Wyze Cam or cloud services. This project and its dependencies have no relation to Wyze Labs Inc.
 
-Please submit pull requests against the `dev` branch; see [docs/development.md](docs/development.md).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Special Thanks
 * [HcLX](https://hclxing.wordpress.com) for [WyzeSensePy](https://github.com/HclX/WyzeSensePy), the core library this project forked.
@@ -25,6 +25,7 @@ Please submit pull requests against the `dev` branch; see [docs/development.md](
     - [Docker](#docker)
     - [Remote Bridge (Docker)](#remote-bridge-docker)
     - [Home Assistant App](#home-assistant-app)
+    - [Test builds](#test-builds)
     - [Linux Systemd](docs/linux-systemd-installation.md)
   - [Remote Bridge](#remote-bridge)
   - [Configuration Files](#configuration-files)
@@ -70,13 +71,13 @@ docker compose up -d
 
 **Multiple dongles:** with `dongle: auto` (the default), every connected WyzeSense dongle is used. To pass an arbitrary number of dongles into the container without editing the compose file for each one — and to survive replugging — install the udev rule from `examples/99-ws2m-dongles.rules.example`, which collects all WyzeSense dongles under `/dev/ws2m-dongles/`. Bind mount that folder into the container (see the commented volume and `device_cgroup_rules` lines in the compose example) and either keep `WS2M_DONGLE=auto` or set it to `/dev/ws2m-dongles`.
 
-**Health monitoring:** The container includes a `HEALTHCHECK` that monitors `/tmp/ws2m_healthy`. ws2m writes and periodically touches this file while running normally, and removes it on dongle failure. The container reports as `unhealthy` within ~90 seconds of a dongle failure or process hang. When unhealthy, check `docker logs ws2m-hub` — the failed dongle and all its sensors will also have been published offline to MQTT for automation triggers.
+**Health monitoring:** The container's `HEALTHCHECK` turns `unhealthy` within a few minutes when every dongle connected to the hub itself has failed, or when ws2m hangs. Check `docker logs ws2m-hub` then; a failed dongle and its sensors are also published offline to MQTT for automation triggers. Docker only reports the state: it doesn't restart an unhealthy container by itself.
 
 ### Remote Bridge (Docker)
 
 To use WyzeSense USB dongles on a separate machine from the hub, run the `ws2m-remote` image on that machine. The remote forwards raw USB frames to the hub over authenticated WebSockets and relays any number of dongles (`WS2M_DONGLE=auto` detects them all).
 
-**On the hub:** enable the WebSocket listener by setting `hub_ws_enabled: true` in `config.yaml` (or `WS2M_HUB_WS_ENABLED=true` in your hub `.env`). The hub advertises itself via mDNS on the local network by default.
+**On the hub:** enable the WebSocket listener by setting `hub_ws_enabled: true` in `config.yaml` (or `WS2M_HUB_WS_ENABLED=true` in your hub `.env`). The hub also advertises itself via mDNS, which needs host networking: the example's bridge network keeps multicast inside Docker, so set `WS2M_HUB_URL` on the remote, and uncomment the hub's `ports` entry.
 
 **On the remote machine:**
 1. Copy [`examples/remote/docker-compose.yml.example`](examples/remote/docker-compose.yml.example) to `docker-compose.yml` and [`examples/remote/.env.example`](examples/remote/.env.example) to `.env` in the same directory.
@@ -104,6 +105,10 @@ https://github.com/raetha/home-assistant-apps
 
 The app's **Documentation** tab covers every option and what to check if something doesn't work.
 
+### Test builds
+
+Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.0.4-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
+
 ### Linux Systemd
 
 For hub and remote installations without Docker, see [docs/linux-systemd-installation.md](docs/linux-systemd-installation.md). This method is not actively tested.
@@ -118,7 +123,7 @@ The remote bridge lets the hub run on one machine (e.g. your Docker host or Home
 2. The **remote** connects to the hub — automatically via mDNS, or explicitly via `WS2M_HUB_URL`. On first start it generates a stable UUID and attempts to adopt with the hub.
 3. **Adoption** — press the **Enable Remote Pairing** button on the hub device in HA (or publish any payload to `<self_topic_root>/hub/<uuid>/remote_pair`). The hub enters pairing mode for `hub_remote_pairing_seconds` seconds; the `<self_topic_root>/hub/<uuid>/remote_pairing` state shows `active`. The next unauthenticated remote that connects receives a unique token, saved on both sides.
 4. On subsequent connects the remote presents its token; the hub validates it. No further adoption steps are needed.
-5. On reconnect, each dongle's relay replays its own ring buffer of recent frames (10-second TTL, 500-frame capacity) so brief network disruptions do not lose sensor events. Adoption happens once per remote: the first dongle's connection obtains the token, and every dongle then shares it.
+5. After a dropped connection, each dongle's relay replays the frames of the last 10 seconds (up to 500), so brief network disruptions do not lose sensor events. Adoption happens once per remote: the first dongle's connection obtains the token, and every dongle then shares it.
 
 ### Hub configuration
 
@@ -167,7 +172,7 @@ Health is strictly scoped: the hub's health entity and container healthcheck ref
 The gateway uses three config files located in the config directory. Examples of each are below and in the repository.
 
 ### config.yaml
-This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
+This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. An environment variable left empty counts as not set (except `WS2M_DONGLE`, where it means no local dongle). Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
 ```yaml
 mqtt_host: <host>
 mqtt_port: 1883

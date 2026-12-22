@@ -1,6 +1,6 @@
 # Design: Remote Bridge (Python / Docker)
 
-This document covers the Python-based remote bridge implementation. For the ESP32/ESPHome variant see [`docs/design-remote-bridge-esphome.md`](design-remote-bridge-esphome.md).
+This document is the design the Python remote bridge was built from in 4.0. How it works now is in the [README](../README.md#remote-bridge), `remote/remote.py` and `hub/ws_listener.py`. For the ESP32/ESPHome variant see [`docs/design-remote-bridge-esphome.md`](design-remote-bridge-esphome.md).
 
 ---
 

@@ -19,26 +19,35 @@ from conftest import TEST_DONGLE_MAC, TEST_HUB_ID
 # ---------------------------------------------------------------------------
 
 
+def _bare_worker():
+    """Return a real DongleWorker around mocks; tests set what they need on it."""
+    from bridge import DongleWorker
+
+    return DongleWorker("/dev/hidraw0", MagicMock(), {}, TEST_HUB_ID, logging.getLogger("test"), MagicMock())
+
+
+def _wait_for(condition, timeout=2.0):
+    """Wait for something a worker does on a thread of its own."""
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert condition()
+
+
 def _make_worker(tmp_config_dir, sample_config):
     """Return a DongleWorker whose subsystems are all mocked."""
-    from bridge import DongleWorker
 
     gateway = MagicMock()
     gateway.is_connected = True
     gateway.publish.return_value = MagicMock(rc=0)
 
-    worker = DongleWorker.__new__(DongleWorker)
+    worker = _bare_worker()
     worker._device_path = "/dev/hidraw0"
     worker._gateway = gateway
     worker._config = sample_config
     worker._hub_id = TEST_HUB_ID
     worker._logger = logging.getLogger("test.worker")
     worker._initialized = True
-    worker._keypad_command_topics = {}
-    worker._keypad_pin_capture = {}
-    worker._chime_subscribed = set()
-    worker._sensor_config_subscribed = set()
-    worker._auto_add_warned = set()
     worker._scan_topic = f"{sample_config['self_topic_root']}/dongle/{TEST_DONGLE_MAC}/scan"
     worker._remove_topic = f"{sample_config['self_topic_root']}/dongle/{TEST_DONGLE_MAC}/remove"
     worker._dongle_status_topic = f"{sample_config['self_topic_root']}/dongle/{TEST_DONGLE_MAC}/status"
@@ -100,12 +109,18 @@ def test_on_dongle_event_ignores_string_messages(tmp_config_dir, sample_config):
     worker._gateway.publish.assert_not_called()
 
 
-def test_on_dongle_event_ignores_when_not_initialized(tmp_config_dir, sample_config):
+def test_events_before_initialisation_are_handled_afterwards(tmp_config_dir, sample_config):
     worker = _make_worker(tmp_config_dir, sample_config)
+    worker._registry.sensors = {"AAAAAAAA": {"sensor_type": "switch"}}
+    worker._registry.state = {"AAAAAAAA": {"last_seen": 0, "online": True}}
+    worker._registry.update_sensor_type = MagicMock(return_value=False)
     worker._initialized = False
-    event = _make_event()
-    worker._on_dongle_event(worker._dongle, event)
+    worker._on_dongle_event(worker._dongle, _make_event())
     worker._gateway.publish.assert_not_called()
+
+    worker._accept_events()
+    topics = [c.args[0] for c in worker._gateway.publish.call_args_list]
+    assert f"{sample_config['self_topic_root']}/sensor/AAAAAAAA" in topics
 
 
 def test_on_dongle_event_rejects_invalid_mac(tmp_config_dir, sample_config):
@@ -115,6 +130,7 @@ def test_on_dongle_event_rejects_invalid_mac(tmp_config_dir, sample_config):
     event = _make_event(mac="00000000")
     worker._on_dongle_event(worker._dongle, event)
 
+    _wait_for(lambda: worker._dongle.delete.called)
     worker._dongle.delete.assert_called_once_with("00000000")
 
 
@@ -313,7 +329,7 @@ def test_remove_sensor_handles_dongle_timeout(tmp_config_dir, sample_config, cap
     with caplog.at_level(logging.ERROR):
         worker._remove_sensor("AAAAAAAA")  # should not raise
 
-    assert any("timeout" in r.message.lower() for r in caplog.records)
+    assert any("timed out" in r.message.lower() for r in caplog.records)
     worker._registry.delete_sensor.assert_called_once_with("AAAAAAAA")
 
 
@@ -331,16 +347,15 @@ def test_on_mqtt_scan_adds_sensor_on_success(tmp_config_dir, sample_config):
     msg.payload.decode.return_value = ""
     worker._on_mqtt_scan(None, None, msg)
 
-    worker._registry.add_sensor.assert_called_once_with("AAAAAAAA", "switch", "19")
+    _wait_for(lambda: "AAAAAAAA" in worker._paired_macs)
+    worker._registry.add_sensor.assert_called_once_with("AAAAAAAA", "switch", "19", dongle_mac=TEST_DONGLE_MAC)
 
 
 def test_on_mqtt_scan_no_sensor_found(tmp_config_dir, sample_config):
     worker = _make_worker(tmp_config_dir, sample_config)
     worker._dongle.scan.return_value = None
 
-    msg = MagicMock()
-    msg.payload.decode.return_value = ""
-    worker._on_mqtt_scan(None, None, msg)
+    worker._scan()
 
     worker._registry.add_sensor.assert_not_called()
 
@@ -350,9 +365,7 @@ def test_on_mqtt_scan_skips_already_known_sensor(tmp_config_dir, sample_config):
     worker._registry.sensors = {"AAAAAAAA": {"sensor_type": "switch"}}
     worker._dongle.scan.return_value = ("AAAAAAAA", "switch", "19")
 
-    msg = MagicMock()
-    msg.payload.decode.return_value = ""
-    worker._on_mqtt_scan(None, None, msg)
+    worker._scan()
 
     worker._registry.add_sensor.assert_not_called()
 
@@ -377,6 +390,7 @@ def test_on_mqtt_remove_invalid_mac(tmp_config_dir, sample_config):
     msg.payload.decode.return_value = "00000000"
     worker._on_mqtt_remove(None, None, msg)
 
+    _wait_for(lambda: worker._dongle.delete.called)
     worker._dongle.delete.assert_called_once()
     worker._registry.delete_sensor.assert_not_called()
 
@@ -387,9 +401,8 @@ def test_on_mqtt_remove_invalid_mac(tmp_config_dir, sample_config):
 
 
 def _worker_for_mac_test(sample_config, root):
-    from bridge import DongleWorker
 
-    w = DongleWorker.__new__(DongleWorker)
+    w = _bare_worker()
     w._logger = logging.getLogger("test")
     w._config = {**sample_config, "self_topic_root": root}
     return w
@@ -758,7 +771,7 @@ def _make_bridge_for_cleanup(tmp_config_dir, sample_config, worker_mac=TEST_DONG
     from bridge import Bridge
     from sensors import SensorRegistry
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = TEST_HUB_ID
     bridge._logger = logging.getLogger("test.bridge")
@@ -854,7 +867,7 @@ def test_start_ws_listener_passes_callable_get_pairing_active(tmp_config_dir, sa
     from bridge import Bridge
     from conftest import TEST_HUB_ID
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = {**sample_config, "hub_ws_port": 8765, "hub_ws_mdns": False}
     bridge._hub_id = TEST_HUB_ID
     bridge._logger = logging.getLogger("test.bridge")
@@ -862,7 +875,6 @@ def test_start_ws_listener_passes_callable_get_pairing_active(tmp_config_dir, sa
     bridge._workers_lock = threading.Lock()
     bridge._ws_listener = None
     bridge._ws_listener_thread = None
-    bridge._zeroconf = None
     bridge._remote_pairing_expires = 0.0
     bridge._remote_pairing_lock = threading.Lock()
 
@@ -898,7 +910,7 @@ def test_start_ws_listener_hardens_existing_token_permissions(tmp_config_dir, sa
     from bridge import Bridge
     from conftest import TEST_HUB_ID
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = {**sample_config, "hub_ws_port": 8765, "hub_ws_mdns": False}
     bridge._hub_id = TEST_HUB_ID
     bridge._logger = logging.getLogger("test.bridge")
@@ -906,7 +918,6 @@ def test_start_ws_listener_hardens_existing_token_permissions(tmp_config_dir, sa
     bridge._workers_lock = threading.Lock()
     bridge._ws_listener = None
     bridge._ws_listener_thread = None
-    bridge._zeroconf = None
     bridge._remote_pairing_expires = 0.0
     bridge._remote_pairing_lock = threading.Lock()
 
@@ -929,7 +940,7 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
     """reconnect_remote stops the existing dongle and opens a new one via the new transport."""
     from unittest.mock import MagicMock, patch
 
-    from bridge import DongleWorker, RemoteTransport
+    from bridge import RemoteTransport
 
     gateway = MagicMock()
     gateway.is_connected = True
@@ -938,7 +949,7 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
     old_dongle = MagicMock()
     old_dongle.mac = TEST_DONGLE_MAC
 
-    worker = DongleWorker.__new__(DongleWorker)
+    worker = _bare_worker()
     worker._device_path = "<remote>"
     worker._gateway = gateway
     worker._config = sample_config
@@ -950,11 +961,6 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
     worker._transport = None
     worker._remote_id = "remote-uuid"
     worker._dongle_status_topic = f"{sample_config['self_topic_root']}/dongle/{TEST_DONGLE_MAC}/status"
-    worker._keypad_command_topics = {}
-    worker._keypad_pin_capture = {}
-    worker._chime_subscribed = set()
-    worker._sensor_config_subscribed = set()
-    worker._auto_add_warned = set()
     worker._scan_topic = ""
     worker._remove_topic = ""
 
@@ -992,7 +998,7 @@ def test_on_remote_health_change_publishes_health_unhealthy(tmp_config_dir, samp
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1016,7 +1022,7 @@ def test_on_remote_health_change_publishes_health_healthy(tmp_config_dir, sample
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1037,7 +1043,7 @@ def test_on_remote_health_change_does_not_call_publish_hub_health(tmp_config_dir
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1055,71 +1061,12 @@ def test_on_remote_health_change_does_not_call_publish_hub_health(tmp_config_dir
 # ---------------------------------------------------------------------------
 
 
-def test_keypad_subscriptions_survive_reconnect(tmp_config_dir, sample_config):
-    """add_pin and clear_pins callbacks remain registered after resubscribe()."""
+def test_keypad_subscribes_all_its_command_topics(tmp_config_dir, sample_config):
     worker = _make_worker(tmp_config_dir, sample_config)
     worker._registry.sensors = {"KPADKPAD": {"sensor_type": "keypad", "pins": []}}
-    worker._registry.state = {"KPADKPAD": {"online": True, "last_seen": 0.0}}
-    client = MagicMock()
-    worker._gateway.client = client
-
-    # Subscribe to keypad topics
-    worker._subscribe_keypad_command("KPADKPAD")
-    add_pin_topic = f"{sample_config['self_topic_root']}/sensor/KPADKPAD/add_pin"
-    clear_pins_topic = f"{sample_config['self_topic_root']}/sensor/KPADKPAD/clear_pins"
-    set_topic = f"{sample_config['self_topic_root']}/sensor/KPADKPAD/set"
-
-    # Simulate reconnect
-    worker.resubscribe()
-
-    # Collect all topics that were subscribed to across all calls
-    all_topics = set()
-    for call in client.subscribe.call_args_list:
-        args = call.args
-        if args and isinstance(args[0], list):
-            for item in args[0]:
-                if isinstance(item, tuple):
-                    all_topics.add(item[0])
-                else:
-                    all_topics.add(item)
-        elif args:
-            all_topics.add(args[0])
-
-    assert add_pin_topic in all_topics
-    assert clear_pins_topic in all_topics
-    assert set_topic in all_topics
-
-
-def test_keypad_add_pin_resubscribed_via_registry_without_prior_subscribe(tmp_config_dir, sample_config):
-    """resubscribe() must re-subscribe add_pin/clear_pins even without a prior _subscribe_keypad_command call.
-
-    This tests the regression where the old implementation only re-subscribed the /set topic
-    via _keypad_command_topics and ignored add_pin/clear_pins after a broker reconnect when
-    the worker was initialised from saved state (no explicit _subscribe_keypad_command call yet).
-    """
-    worker = _make_worker(tmp_config_dir, sample_config)
-    # Keypad sensor known via registry only — _keypad_command_topics NOT pre-populated
-    worker._registry.sensors = {"KPAD1234": {"sensor_type": "keypad", "pins": []}}
-    worker._registry.state = {"KPAD1234": {"online": True, "last_seen": 0.0}}
-    worker._keypad_command_topics = {}  # explicitly empty — simulates state before first event
-    client = MagicMock()
-    worker._gateway.client = client
-
-    worker.resubscribe()
-
-    all_topics = set()
-    for call in client.subscribe.call_args_list:
-        args = call.args
-        if args and isinstance(args[0], list):
-            for item in args[0]:
-                all_topics.add(item[0] if isinstance(item, tuple) else item)
-        elif args:
-            all_topics.add(args[0])
-
-    root = sample_config["self_topic_root"]
-    assert f"{root}/sensor/KPAD1234/add_pin" in all_topics
-    assert f"{root}/sensor/KPAD1234/clear_pins" in all_topics
-    assert f"{root}/sensor/KPAD1234/set" in all_topics
+    worker._subscribe_sensor("KPADKPAD")
+    topics = {c.args[0].rsplit("/KPADKPAD/")[1] for c in worker._gateway.subscribe.call_args_list}
+    assert {"set", "add_pin", "clear_pins", "sensor_name/set"} <= topics
 
 
 # ---------------------------------------------------------------------------
@@ -1135,7 +1082,7 @@ def test_on_mqtt_remote_pair_activates_pairing_and_deactivates(tmp_config_dir, s
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = {**sample_config, "hub_remote_pairing_seconds": 1}
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1171,7 +1118,7 @@ def test_on_mqtt_hub_restart_sets_restart_event(tmp_config_dir, sample_config):
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1190,7 +1137,7 @@ def test_on_mqtt_hub_restart_does_not_call_os_exit_directly(tmp_config_dir, samp
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1213,7 +1160,7 @@ def test_on_remote_health_change_only_health_topic_unhealthy(tmp_config_dir, sam
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1237,7 +1184,7 @@ def test_on_remote_health_change_only_health_topic_healthy(tmp_config_dir, sampl
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1260,13 +1207,11 @@ def test_on_remote_health_change_only_health_topic_healthy(tmp_config_dir, sampl
 # ---------------------------------------------------------------------------
 
 
-def test_check_health_publishes_remote_status_offline_on_failure(tmp_config_dir, sample_config):
-    """check_health() publishes remote/<uuid>/status=offline when a remote worker fails."""
+def test_check_health_publishes_dongle_offline_and_ends_the_connection(tmp_config_dir, sample_config):
+    """The remote's own status is Bridge's: its other dongles may still be connected."""
     from unittest.mock import MagicMock
 
-    from bridge import DongleWorker
-
-    worker = DongleWorker.__new__(DongleWorker)
+    worker = _bare_worker()
     worker._failed = False
     worker._config = sample_config
     worker._hub_id = "hub-id"
@@ -1276,18 +1221,20 @@ def test_check_health_publishes_remote_status_offline_on_failure(tmp_config_dir,
     worker._gateway = MagicMock()
     worker._gateway.publish.return_value = MagicMock(rc=0)
     worker._dongle_status_topic = f"{sample_config['self_topic_root']}/dongle/AABBCCDD/status"
-    worker._registry = None
+    worker._registry.macs_owned_by.return_value = []
 
     mock_dongle = MagicMock()
     mock_dongle.mac = "AABBCCDD"
     mock_dongle.check_error.side_effect = OSError("WS connection closed")
     worker._dongle = mock_dongle
 
-    worker.check_health()
+    assert worker.check_health() is True
+    assert worker.check_health() is False
+    mock_dongle.stop.assert_called_once()
 
     topics = {c.args[0]: c.args[1] for c in worker._gateway.publish.call_args_list}
     root = sample_config["self_topic_root"]
-    assert topics.get(f"{root}/remote/remote-uuid-abc/status") == "offline"
+    assert f"{root}/remote/remote-uuid-abc/status" not in topics
     assert topics.get(f"{root}/dongle/AABBCCDD/status") == "offline"
     # connected_dongles is now published by Bridge, not DongleWorker
     assert f"{root}/remote/remote-uuid-abc/connected_dongles" not in topics
@@ -1297,9 +1244,7 @@ def test_stop_publishes_remote_status_offline(tmp_config_dir, sample_config):
     """DongleWorker.stop() publishes remote/<uuid>/status=offline and sets _stopped=True."""
     from unittest.mock import MagicMock
 
-    from bridge import DongleWorker
-
-    worker = DongleWorker.__new__(DongleWorker)
+    worker = _bare_worker()
     worker._config = sample_config
     worker._remote_id = "remote-uuid-xyz"
     worker._device_path = "<remote>"
@@ -1332,7 +1277,7 @@ def _make_bridge_for_counts(sample_config):
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "hub-abc"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1447,9 +1392,7 @@ def test_worker_stop_sets_stopped_flag(tmp_config_dir, sample_config):
     """DongleWorker.stop() sets _stopped=True so Bridge count filters exclude it."""
     from unittest.mock import MagicMock
 
-    from bridge import DongleWorker
-
-    worker = DongleWorker.__new__(DongleWorker)
+    worker = _bare_worker()
     worker._config = sample_config
     worker._remote_id = None
     worker._stopped = False
@@ -1477,7 +1420,7 @@ def test_on_mqtt_remote_restart_calls_send_restart(tmp_config_dir, sample_config
 
     from bridge import Bridge, RemoteTransport
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -1485,8 +1428,8 @@ def test_on_mqtt_remote_restart_calls_send_restart(tmp_config_dir, sample_config
 
     transport = MagicMock(spec=RemoteTransport)
 
-    handler = bridge._on_mqtt_remote_restart("remote-xyz", transport)
-    handler(None, None, MagicMock())
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_restart("remote-xyz", None, None, MagicMock())
 
     transport.send_restart.assert_called_once()
 
@@ -1504,7 +1447,7 @@ def _make_bridge_for_config_handlers(tmp_config_dir, sample_config):
     from bridge import Bridge
     from conftest import TEST_HUB_ID
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = dict(sample_config)
     bridge._config.update(
         {
@@ -1518,7 +1461,6 @@ def _make_bridge_for_config_handlers(tmp_config_dir, sample_config):
     bridge._logger = logging.getLogger("test.bridge")
     bridge._gateway = MagicMock()
     bridge._gateway.publish.return_value = MagicMock(rc=0)
-    bridge._zeroconf = None
     bridge._workers = []
     bridge._workers_lock = threading.Lock()
     return bridge
@@ -1681,7 +1623,7 @@ def test_hub_starts_without_dongle(tmp_config_dir, sample_config):
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._logger = logging.getLogger("test.bridge")
     bridge._config = {
         **sample_config,
@@ -1696,7 +1638,6 @@ def test_hub_starts_without_dongle(tmp_config_dir, sample_config):
     bridge._workers_lock = threading.Lock()
     bridge._ws_listener = None
     bridge._ws_listener_thread = None
-    bridge._zeroconf = None
     bridge._remote_pair_topic = ""
     bridge._remote_pairing_expires = 0.0
     bridge._remote_pairing_lock = threading.Lock()
@@ -1758,8 +1699,9 @@ def _make_bridge_for_remote_chain(tmp_config_dir, sample_config, remote_id="test
     import threading
 
     from bridge import Bridge
+    from sensors import SensorRegistry
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._logger = logging.getLogger("test.bridge")
     bridge._gateway = MagicMock()
@@ -1772,8 +1714,9 @@ def _make_bridge_for_remote_chain(tmp_config_dir, sample_config, remote_id="test
     worker = MagicMock()
     worker.dongle_mac = TEST_DONGLE_MAC
     worker._remote_id = remote_id
-    worker._registry = MagicMock()
-    worker._registry.sensors = {"AAAAAAAA": {"sensor_type": "switch"}}
+    bridge._registry = SensorRegistry()
+    bridge._registry.add_sensor("AAAAAAAA", "switch", dongle_mac=TEST_DONGLE_MAC)
+    bridge._registry.add_sensor("LOCALSEN", "switch", dongle_mac="LOCALDGL")
     bridge._workers = [worker]
     return bridge, worker
 
@@ -1825,7 +1768,7 @@ def test_remove_remote_chain_clears_remote_even_with_no_workers(tmp_config_dir, 
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._logger = logging.getLogger("test.bridge")
     bridge._gateway = MagicMock()
@@ -1881,7 +1824,7 @@ def _make_bridge_for_remote_cleanup(tmp_config_dir, sample_config, remote_id="te
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._logger = logging.getLogger("test.bridge")
     bridge._gateway = MagicMock()
@@ -1971,7 +1914,6 @@ def test_on_mqtt_hub_ws_enabled_false_cleans_up_remote_chain(tmp_config_dir, sam
 
     bridge = _make_bridge_for_config_handlers(tmp_config_dir, sample_config)
     bridge._ws_listener = MagicMock()
-    bridge._zeroconf = None
     remote_id = "test-remote-uuid"
     worker = MagicMock()
     worker._remote_id = remote_id
@@ -2017,7 +1959,7 @@ def test_on_mqtt_remote_dongle_calls_send_dongle(tmp_config_dir, sample_config):
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2028,8 +1970,8 @@ def test_on_mqtt_remote_dongle_calls_send_dongle(tmp_config_dir, sample_config):
     msg = MagicMock()
     msg.payload.decode.return_value = "/dev/hidraw2"
 
-    handler = bridge._on_mqtt_remote_dongle("remote-xyz", transport)
-    handler(None, None, msg)
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_dongle("remote-xyz", None, None, msg)
 
     transport.send_dongle.assert_called_once_with("/dev/hidraw2")
 
@@ -2040,7 +1982,7 @@ def test_on_mqtt_remote_dongle_echoes_state_to_mqtt(tmp_config_dir, sample_confi
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2051,8 +1993,8 @@ def test_on_mqtt_remote_dongle_echoes_state_to_mqtt(tmp_config_dir, sample_confi
     msg = MagicMock()
     msg.payload.decode.return_value = "auto"
 
-    handler = bridge._on_mqtt_remote_dongle("remote-xyz", transport)
-    handler(None, None, msg)
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_dongle("remote-xyz", None, None, msg)
 
     published_topics = [c.args[0] for c in bridge._gateway.publish.call_args_list]
     assert any("remote-xyz/dongle" in t for t in published_topics)
@@ -2064,7 +2006,7 @@ def test_on_mqtt_remote_log_level_calls_send_log_level(tmp_config_dir, sample_co
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2075,8 +2017,8 @@ def test_on_mqtt_remote_log_level_calls_send_log_level(tmp_config_dir, sample_co
     msg = MagicMock()
     msg.payload.decode.return_value = "DEBUG"
 
-    handler = bridge._on_mqtt_remote_log_level("remote-xyz", transport)
-    handler(None, None, msg)
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_log_level("remote-xyz", None, None, msg)
 
     transport.send_log_level.assert_called_once_with("DEBUG")
 
@@ -2087,7 +2029,7 @@ def test_on_mqtt_remote_log_level_rejects_invalid_level(tmp_config_dir, sample_c
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2097,8 +2039,8 @@ def test_on_mqtt_remote_log_level_rejects_invalid_level(tmp_config_dir, sample_c
     msg = MagicMock()
     msg.payload.decode.return_value = "VERBOSE"
 
-    handler = bridge._on_mqtt_remote_log_level("remote-xyz", transport)
-    handler(None, None, msg)
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_log_level("remote-xyz", None, None, msg)
 
     transport.send_log_level.assert_not_called()
 
@@ -2109,7 +2051,7 @@ def test_on_mqtt_remote_log_level_echoes_state_to_mqtt(tmp_config_dir, sample_co
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "test-hub-id"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2120,8 +2062,8 @@ def test_on_mqtt_remote_log_level_echoes_state_to_mqtt(tmp_config_dir, sample_co
     msg = MagicMock()
     msg.payload.decode.return_value = "WARNING"
 
-    handler = bridge._on_mqtt_remote_log_level("remote-xyz", transport)
-    handler(None, None, msg)
+    bridge._remote_transports["remote-xyz"] = transport
+    bridge._on_mqtt_remote_log_level("remote-xyz", None, None, msg)
 
     published_topics = [c.args[0] for c in bridge._gateway.publish.call_args_list]
     assert any("remote-xyz/log_level" in t for t in published_topics)
@@ -2453,7 +2395,7 @@ def test_on_dongle_event_payload_strips_pins(tmp_config_dir, sample_config):
 def _make_bridge_for_device_paths(sample_config):
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._logger = logging.getLogger("test.bridge")
     return bridge
@@ -2508,7 +2450,7 @@ def test_on_remote_connection_wires_health_callback(tmp_config_dir, sample_confi
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "hub-abc"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2523,11 +2465,6 @@ def test_on_remote_connection_wires_health_callback(tmp_config_dir, sample_confi
     transport.remote_id = "remote-uuid-1"
 
     # Stub out the heavyweight side effects — only the wiring is under test.
-    bridge._subscribe_remote_restart = MagicMock()
-    bridge._subscribe_remote_remove = MagicMock()
-    bridge._subscribe_remote_cleanup = MagicMock()
-    bridge._subscribe_remote_dongle = MagicMock()
-    bridge._subscribe_remote_log_level = MagicMock()
     bridge._publish_hub_counts = MagicMock()
     bridge._publish_remote_dongle_count = MagicMock()
     bridge._remote_unhealthy_dongles = {}
@@ -2547,7 +2484,7 @@ def test_on_remote_connection_wires_health_callback_on_reconnect(tmp_config_dir,
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "hub-abc"
     bridge._logger = logging.getLogger("test.bridge")
@@ -2563,11 +2500,6 @@ def test_on_remote_connection_wires_health_callback_on_reconnect(tmp_config_dir,
     transport.dongle_mac = "REMOTED1"
     transport.remote_id = "remote-uuid-1"
 
-    bridge._subscribe_remote_restart = MagicMock()
-    bridge._subscribe_remote_remove = MagicMock()
-    bridge._subscribe_remote_cleanup = MagicMock()
-    bridge._subscribe_remote_dongle = MagicMock()
-    bridge._subscribe_remote_log_level = MagicMock()
     bridge._remote_unhealthy_dongles = {}
     bridge._publish_remote_health = MagicMock()
 
@@ -2753,7 +2685,7 @@ def test_bridge_ownership_transfer_targets_old_owner(tmp_config_dir, sample_conf
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._logger = logging.getLogger("test.bridge")
     bridge._workers_lock = _threading.Lock()
 
@@ -2783,7 +2715,7 @@ def test_bridge_ownership_transfer_noop_when_old_owner_gone(tmp_config_dir, samp
 
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._logger = logging.getLogger("test.bridge")
     bridge._workers_lock = _threading.Lock()
     bridge._workers = []
@@ -2941,7 +2873,7 @@ def test_on_mqtt_hub_orphan_retention_rejects_invalid(tmp_config_dir, sample_con
 def _make_bridge_for_health(sample_config):
     from bridge import Bridge
 
-    bridge = Bridge.__new__(Bridge)
+    bridge = Bridge(logging.getLogger("test"))
     bridge._config = sample_config
     bridge._hub_id = "hub-abc"
     bridge._logger = logging.getLogger("test.bridge")

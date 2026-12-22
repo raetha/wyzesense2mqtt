@@ -765,3 +765,40 @@ def test_reconcile_without_prune_keeps_unlisted_state(tmp_dongle_dir):
     auto = r.reconcile_with_dongle(TEST_DONGLE_MAC, ["AAAAAAAA"], prune=False)
     assert auto == ["AAAAAAAA"]
     assert "BBBBBBBB" in r.state
+
+
+def test_a_class_the_user_chose_survives_learning_the_type(tmp_config_dir):
+    from sensors import SensorRegistry
+
+    registry = SensorRegistry()
+    registry.sensors = {"AAAAAAAA": {"class": "door"}, "BBBBBBBB": {"class": "opening"}}
+    registry.update_sensor_type("AAAAAAAA", "switch")
+    registry.update_sensor_type("BBBBBBBB", "motion")
+    assert registry.sensors["AAAAAAAA"]["class"] == "door"
+    assert registry.sensors["BBBBBBBB"]["class"] == "motion"
+
+
+@pytest.mark.parametrize("text", ["AAAAAAAA: [oops\n", "- a list\n", "AAAAAAAA:\n"])
+def test_an_unusable_sensors_file_is_refused(tmp_config_dir, text):
+    from config import config_path
+    from sensors import SensorRegistry
+
+    with open(config_path("sensors.yaml"), "w") as f:
+        f.write(text)
+    registry = SensorRegistry()
+    registry.sensors = {"KEEPKEEP": {}}
+    with pytest.raises(RuntimeError):
+        registry.load_sensors()
+    assert registry.sensors == {"KEEPKEEP": {}}
+
+
+def test_an_empty_sensors_file_and_unquoted_digits_are_fine(tmp_config_dir):
+    from config import config_path
+    from sensors import SensorRegistry
+
+    registry = SensorRegistry()
+    for text, macs in (("# nothing yet\n", []), ("12345678:\n  name: Door\n", ["12345678"])):
+        with open(config_path("sensors.yaml"), "w") as f:
+            f.write(text)
+        registry.load_sensors()
+        assert list(registry.sensors) == macs

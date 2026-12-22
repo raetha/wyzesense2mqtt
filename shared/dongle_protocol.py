@@ -225,7 +225,7 @@ class Packet:
     # cmd_type=0x53 (ASYNC), cmd_id=0x53.  Payload layout confirmed from
     # AK5nowman/WyzeSense C# (KeyPadEventPacket): [0xAA][0x55][0x53][0x0F][0x53]
     # [0x00]*8 [state_byte] [0x00][cs_hi][cs_lo].  State byte values:
-    #   0x01=disarmed, 0x02=armed_home, 0x03=armed_away, 0x04=inactive(?), 0x05=triggered
+    #   0x01=disarmed, 0x02=armed_home, 0x03=armed_away, 0x04=triggered
     # NOTE: the outer framing is handled by Packet.send(); only the inner
     # payload bytes (after cmd_id) are stored here.
     CMD_SEND_KEYPAD_EVENT = _make_cmd(_TYPE_ASYNC, 0x53)
@@ -474,7 +474,7 @@ class SensorEvent:
 
     @classmethod
     def _parse_alarm(cls, mac: str, event: int, sensor_type: int, timestamp: float, data: bytes) -> "SensorEvent":
-        die_temp, battery_raw, _, _, state, _seq, signal_strength = struct.unpack_from(">BBBBBHB", data)
+        die_temp, battery_raw, _, _, state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
         if sensor_type not in SENSOR_TYPE_NAMES:
             _logger.warning("Unknown sensor type in alarm: 0x%02X", sensor_type)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
@@ -494,7 +494,7 @@ class SensorEvent:
 
     @classmethod
     def _parse_heartbeat(cls, mac: str, event: int, sensor_type: int, timestamp: float, data: bytes) -> "SensorEvent":
-        die_temp, battery_raw, _, _, _state, _seq, signal_strength = struct.unpack_from(">BBBBBHB", data)
+        die_temp, battery_raw, _, _, _state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
         if sensor_type not in SENSOR_TYPE_NAMES:
             _logger.warning("Unknown sensor type in heartbeat: 0x%02X", sensor_type)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
@@ -513,7 +513,7 @@ class SensorEvent:
         # Climate event data: 10 bytes per protocol.md §6.4
         # [0]=die_temp [1]=battery [2]=unk [3]=unk [4]=temp_hi [5]=temp_lo [6]=humidity [7]=unk [8]=seq [9]=RSSI
         die_temp, battery_raw, _, _, temp_hi, temp_lo, humidity, _, _seq, signal_strength = struct.unpack_from(
-            ">BBBBBBBBBB", data
+            ">bBBBBBBBBB", data
         )
         if sensor_type not in (SENSOR_TYPE_CLIMATE, SENSOR_TYPE_LEAK):
             _logger.warning("Unexpected sensor type 0x%02X for climate event 0x%02X", sensor_type, event)
@@ -793,11 +793,12 @@ class Dongle:
             return b""
         data = bytes(data)
         length = data[0]
-        assert length > 0
         if length > 0x3F:
             length = 0x3F
             _logger.warning("Truncating oversized HID packet")
-        assert len(data) >= length + 1
+        if length == 0 or len(data) < length + 1:
+            _logger.warning("Dropped a malformed HID report: %s", bytes_to_hex(data))
+            return b""
         return data[1 : 1 + length]
 
     def _set_handler(self, cmd: int, handler) -> object:
@@ -820,7 +821,12 @@ class Dongle:
         if (pkt.cmd >> 8) == _TYPE_ASYNC and pkt.cmd != Packet.ASYNC_ACK:
             _logger.debug("Sending ACK for cmd %04X", pkt.cmd)
             self._send_packet(Packet.async_ack(pkt.cmd))
-        handler(pkt)
+        try:
+            handler(pkt)
+        except Exception:
+            # One bad packet, or a problem in the application's event handler, must not end the
+            # thread and with it the dongle.  A broken transport raises again on the next read.
+            _logger.error("Dropped packet %s", pkt, exc_info=True)
 
     def _worker(self) -> None:
         try:
@@ -850,7 +856,8 @@ class Dongle:
                 buf = buf[pkt.length :]
                 self._handle_packet(pkt)
         except Exception as exc:
-            _logger.error("Dongle worker thread error", exc_info=True)
+            if not self._exit_event.is_set():
+                _logger.error("Lost the dongle: %s", exc or type(exc).__name__)
             self._last_exception = exc
 
     # ------------------------------------------------------------------

@@ -47,7 +47,8 @@ fi
 OPTIONS=/data/options.json
 
 if [ -f "$OPTIONS" ]; then
-    _jq() { jq -r "$1 // empty" "$OPTIONS"; }
+    # `//` would drop a false as well as a missing option.
+    _jq() { jq -r "$1 | if . == null then empty else . end" "$OPTIONS"; }
 
     MQTT_HOST=$(_jq '.mqtt_host')
     MQTT_PORT=$(_jq '.mqtt_port')
@@ -60,11 +61,11 @@ if [ -f "$OPTIONS" ]; then
             --header "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
             http://supervisor/services/mqtt) || MQTT_SVC=""
 
-        if echo "$MQTT_SVC" | jq -e '.data.host' > /dev/null 2>&1; then
-            MQTT_HOST=$(echo "$MQTT_SVC"     | jq -r '.data.host')
-            MQTT_PORT=$(echo "$MQTT_SVC"     | jq -r '.data.port // 1883')
-            MQTT_USERNAME=$(echo "$MQTT_SVC" | jq -r '.data.username // empty')
-            MQTT_PASSWORD=$(echo "$MQTT_SVC" | jq -r '.data.password // empty')
+        if printf '%s' "$MQTT_SVC" | jq -e '.data.host' > /dev/null 2>&1; then
+            MQTT_HOST=$(printf '%s' "$MQTT_SVC"     | jq -r '.data.host')
+            MQTT_PORT=$(printf '%s' "$MQTT_SVC"     | jq -r '.data.port // 1883')
+            MQTT_USERNAME=$(printf '%s' "$MQTT_SVC" | jq -r '.data.username // empty')
+            MQTT_PASSWORD=$(printf '%s' "$MQTT_SVC" | jq -r '.data.password // empty')
             echo "[ws2m] Mosquitto detected — connecting to ${MQTT_HOST}:${MQTT_PORT}"
         else
             echo "[ws2m] ERROR: mqtt_host is not set and Supervisor offered no MQTT broker." >&2
@@ -81,14 +82,14 @@ if [ -f "$OPTIONS" ]; then
     export WS2M_MQTT_PORT="${MQTT_PORT:-1883}"
     export WS2M_MQTT_USERNAME="${MQTT_USERNAME}"
     export WS2M_MQTT_PASSWORD="${MQTT_PASSWORD}"
-    export WS2M_MQTT_CLIENT_ID=$(_jq '.mqtt_client_id')
-    export WS2M_MQTT_CLEAN_SESSION=$(_jq '.mqtt_clean_session')
-    export WS2M_MQTT_KEEPALIVE=$(_jq '.mqtt_keepalive')
-    export WS2M_SELF_TOPIC_ROOT=$(_jq '.self_topic_root')
-    export WS2M_HASS_TOPIC_ROOT=$(_jq '.hass_topic_root')
-    export WS2M_HASS_DISCOVERY=$(_jq '.hass_discovery')
-    export WS2M_DONGLE=$(_jq '.dongle')
-    export WS2M_LOG_LEVEL=$(_jq '.log_level')
+    export WS2M_MQTT_CLIENT_ID="$(_jq '.mqtt_client_id')"
+    export WS2M_MQTT_CLEAN_SESSION="$(_jq '.mqtt_clean_session')"
+    export WS2M_MQTT_KEEPALIVE="$(_jq '.mqtt_keepalive')"
+    export WS2M_SELF_TOPIC_ROOT="$(_jq '.self_topic_root')"
+    export WS2M_HASS_TOPIC_ROOT="$(_jq '.hass_topic_root')"
+    export WS2M_HASS_DISCOVERY="$(_jq '.hass_discovery')"
+    export WS2M_DONGLE="$(_jq '.dongle')"
+    export WS2M_LOG_LEVEL="$(_jq '.log_level')"
 
     # Point ws2m at the Supervisor persistent data volume
     export WS2M_DATA_DIR=/data

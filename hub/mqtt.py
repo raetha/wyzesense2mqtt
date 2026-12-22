@@ -86,6 +86,7 @@ and ensures sensible defaults without burdening users with MQTT semantics.
 import json
 import logging
 import sys
+import threading
 import time
 from collections.abc import Callable
 
@@ -263,7 +264,9 @@ def _build_keypad_components(sensor_mac: str, sensor: dict, mac_topic: str) -> d
             "name": None,
             "state_topic": mac_topic,
             "command_topic": command_topic,
-            "value_template": "{{ value_json.alarm_mode }}",
+            "value_template": "{{ value_json.alarm_mode | default('') }}",
+            # HA offers every mode it knows unless told which ones the keypad has.
+            "supported_features": ["arm_home", "arm_away", "trigger"],
             "payload_disarm": "disarmed",
             "payload_arm_home": "armed_home",
             "payload_arm_away": "armed_away",
@@ -282,7 +285,7 @@ def _build_keypad_components(sensor_mac: str, sensor: dict, mac_topic: str) -> d
             "platform": "sensor",
             "name": "PIN count",
             "state_topic": f"{mac_topic}/pin_count",
-            "entity_category": "config",
+            "entity_category": "diagnostic",
         },
         "add_pin": {
             "platform": "button",
@@ -496,7 +499,7 @@ def _build_sensor_config_components(sensor_mac: str, sensor: dict, mac_topic: st
 
 
 # Platform types that expose a state value via the shared mac_topic JSON payload —
-# value_template is injected only for these.
+# value_template is injected only for these, unless the entity has its own state_topic.
 # Excluded platforms manage their own state topics or have no state topic:
 #   alarm_control_panel — value_template set explicitly in _build_keypad_components
 #   button              — command-only, no state topic
@@ -740,8 +743,8 @@ def _build_remote_components(self_root: str, remote_id: str) -> dict:
     """Components for one ws2m-remote device.
 
     The remote device exposes health and a restart button.  Connectivity to
-    the hub is reflected by HA device availability (online/offline) via the
-    LWT on ws2m/remote/<uuid>/status — no separate entity is needed.
+    the hub is reflected by HA device availability (online/offline), which the
+    hub publishes on ws2m/remote/<uuid>/status — no separate entity is needed.
 
     Dongle-specific entities (connection state, scan, remove) live on the
     dongle device (ws2m_dongle_<mac>), which is the same whether the dongle
@@ -1099,6 +1102,8 @@ class MqttGateway:
         self._config = cfg
         self._logger = logger.getChild("mqtt") if logger else logging.getLogger("ws2m.mqtt")
         self._client: mqtt.Client | None = None
+        self._subscriptions: dict[str, Callable] = {}
+        self._network_thread: int | None = None
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -1158,6 +1163,33 @@ class MqttGateway:
             self._client.loop_stop()
             self._client.disconnect()
 
+    def subscribe(self, topic: str, callback: Callable) -> bool:
+        """Route *topic* to *callback*, now and after every reconnect.
+
+        Returns False if that was already the case.  Exceptions in the callback are logged:
+        paho would otherwise let them end its network thread, and with it every later command.
+        """
+        if self._subscriptions.get(topic) == callback:
+            return False
+        self._subscriptions[topic] = callback
+
+        def _guarded(client, userdata, msg) -> None:
+            try:
+                callback(client, userdata, msg)
+            except Exception:
+                self._logger.error(f"Could not handle {msg.payload!r} on {msg.topic}", exc_info=True)
+
+        self.client.message_callback_add(topic, _guarded)
+        if self.is_connected:
+            self.client.subscribe(topic, QOS_COMMAND)
+        return True
+
+    def resubscribe(self) -> None:
+        """Subscribe to every registered topic; called from on_connect, on paho's network thread."""
+        self._network_thread = threading.get_ident()
+        if self._subscriptions:
+            self.client.subscribe([(topic, QOS_COMMAND) for topic in list(self._subscriptions)])
+
     @property
     def client(self) -> mqtt.Client:
         """Raw paho client, for callers that need subscribe/callback_add."""
@@ -1184,6 +1216,8 @@ class MqttGateway:
         retain: bool = RETAIN_DATA,
     ) -> mqtt.MQTTMessageInfo:
         """Publish to *topic*.  Pass payload=None to clear a retained topic."""
+        # Waiting on the network thread would only run into the timeout: it does the sending.
+        wait = wait and threading.get_ident() != self._network_thread
         return _publish(self._client, self._logger, topic, payload, is_json=is_json, wait=wait, qos=qos, retain=retain)
 
     # ------------------------------------------------------------------
@@ -1254,7 +1288,7 @@ class MqttGateway:
           <hass_topic_root>/device/ws2m_remote_<uuid>/config
 
         The remote device sits between the service device and the dongle(s)
-        it relays.  Availability is tracked via LWT on remote_<uuid>/status.
+        it relays.  The hub publishes its availability on remote/<uuid>/status.
         """
         cfg = self._config
         components = _build_remote_components(cfg["self_topic_root"], remote_id)
@@ -1381,7 +1415,10 @@ class MqttGateway:
 
         builder = _COMPONENT_BUILDERS.get(sensor_type)
         if builder is None:
-            self._logger.error(f"No discovery component builder for sensor type {sensor_type!r} ({sensor_mac})")
+            if sensor_type == "unknown":
+                self._logger.info(f"Sensor {sensor_mac}: type not known yet; it appears in HA after its next message")
+            else:
+                self._logger.error(f"No discovery component builder for sensor type {sensor_type!r} ({sensor_mac})")
             return
 
         mac_topic = f"{cfg['self_topic_root']}/sensor/{sensor_mac}"
@@ -1403,8 +1440,10 @@ class MqttGateway:
         for entity_key, component in components.items():
             component["unique_id"] = f"wyzesense_{sensor_mac}_{entity_key}"
             component["has_entity_name"] = True
-            if component.get("platform") in _STATE_PLATFORMS:
-                component["value_template"] = f"{{{{ value_json.{entity_key} }}}}"
+            if component.get("platform") in _STATE_PLATFORMS and "state_topic" not in component:
+                # Each message carries only some of a sensor's values (a heartbeat has no state):
+                # HA ignores an empty result, and logs a warning for a missing key.
+                component["value_template"] = f"{{{{ value_json.{entity_key} | default('') }}}}"
 
         type_meta = SENSOR_TYPES.get(sensor_type, SENSOR_TYPES["unknown"])
         device_payload = {
