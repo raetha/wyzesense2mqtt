@@ -200,7 +200,6 @@ def test_publish_sensor_discovery_motion(tmp_config_dir):
 
 def test_publish_sensor_discovery_payload_structure(tmp_config_dir):
     """Verify the discovery payload has the expected top-level keys."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "motion", "name": "Hall Motion", "sw_version": "19"}
@@ -227,7 +226,6 @@ def test_publish_sensor_discovery_payload_structure(tmp_config_dir):
 
 def test_publish_sensor_discovery_via_device_is_dongle(tmp_config_dir):
     """Sensor's via_device must point to the dongle, not the service."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "switch", "name": "Front Door"}
@@ -244,7 +242,6 @@ def test_publish_sensor_discovery_via_device_is_dongle(tmp_config_dir):
 
 def test_publish_sensor_discovery_availability_includes_dongle_status(tmp_config_dir):
     """Sensor availability must include the dongle status topic."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "switch", "name": "Front Door"}
@@ -264,7 +261,6 @@ def test_publish_sensor_discovery_availability_includes_dongle_status(tmp_config
 
 
 def test_publish_sensor_discovery_components_have_unique_ids(tmp_config_dir):
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "motion", "name": "Hall Motion"}
@@ -322,7 +318,6 @@ def test_publish_sensor_discovery_offline_sensor(tmp_config_dir):
 
 def test_sensor_discovery_includes_remove_button(tmp_config_dir):
     """Sensor discovery payload must include a remove button on the dongle-scoped topic."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "motion", "name": "Hall Motion"}
@@ -346,7 +341,6 @@ def test_sensor_discovery_includes_remove_button(tmp_config_dir):
 
 def test_sensor_discovery_button_has_no_value_template(tmp_config_dir):
     """Button components must not have value_template injected (no state topic)."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "switch", "name": "Front Door"}
@@ -436,7 +430,6 @@ def test_get_discovery_schema_version_defaults_to_1(tmp_config_dir):
 
 def test_publish_hub_discovery(tmp_config_dir):
     """Hub discovery uses device-based format with a single retained topic."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_hub_discovery(TEST_HUB_ID, "INFO")
@@ -476,7 +469,6 @@ def test_publish_hub_discovery(tmp_config_dir):
 
 def test_publish_hub_discovery_unique_ids(tmp_config_dir):
     """Hub device entities must all have distinct unique_ids using the dict key as suffix."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_hub_discovery(TEST_HUB_ID, "INFO")
@@ -500,7 +492,6 @@ def test_publish_hub_discovery_unique_ids(tmp_config_dir):
 
 def test_publish_dongle_discovery(tmp_config_dir):
     """Dongle discovery uses device-based format; device is child of service."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_dongle_discovery(TEST_DONGLE_MAC, "v1.2.3", TEST_HUB_ID)
@@ -542,7 +533,6 @@ def test_publish_dongle_discovery(tmp_config_dir):
 
 def test_publish_dongle_discovery_unique_ids(tmp_config_dir):
     """Dongle device entities must have unique_ids prefixed with ws2m_dongle_<mac>."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_dongle_discovery(TEST_DONGLE_MAC, "v1.2.3", TEST_HUB_ID)
@@ -555,7 +545,6 @@ def test_publish_dongle_discovery_unique_ids(tmp_config_dir):
 
 def test_publish_dongle_discovery_local_depends_on_the_hub_only(tmp_config_dir):
     """A local dongle's connection entity has to stay available to say that the dongle is gone."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_dongle_discovery(TEST_DONGLE_MAC, "v1.2.3", TEST_HUB_ID)
@@ -579,7 +568,6 @@ def test_only_the_main_entity_takes_the_device_name(tmp_config_dir, sensor_type)
 
 def test_publish_dongle_discovery_remote_has_availability_block(tmp_config_dir):
     """Remote dongle discovery includes availability for both dongle and remote status topics."""
-    import json
 
     gw, cfg = _make_gateway()
     remote_id = "test-remote-uuid-9999"
@@ -1344,7 +1332,6 @@ def test_publish_sensor_discovery_publishes_pin_count_for_keypad(tmp_config_dir)
 
 def test_sensor_discovery_components_include_sensor_name_entity(tmp_config_dir):
     """sensor_name text entity appears in the discovery payload components."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "switch", "name": "Side Gate"}
@@ -1358,7 +1345,6 @@ def test_sensor_discovery_components_include_sensor_name_entity(tmp_config_dir):
 
 def test_sensor_discovery_components_include_invert_state_for_contact(tmp_config_dir):
     """invert_state switch appears in discovery payload for contact sensors."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "switchv2"}
@@ -1371,7 +1357,6 @@ def test_sensor_discovery_components_include_invert_state_for_contact(tmp_config
 
 def test_sensor_discovery_components_include_device_class_for_motion(tmp_config_dir):
     """device_class select appears in discovery payload for motion sensors."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "motionv2"}
@@ -1384,7 +1369,6 @@ def test_sensor_discovery_components_include_device_class_for_motion(tmp_config_
 
 def test_sensor_discovery_no_device_class_for_climate(tmp_config_dir):
     """device_class select NOT in discovery payload for climate sensors."""
-    import json
 
     gw, cfg = _make_gateway()
     sensor = {"sensor_type": "climate"}
@@ -1414,7 +1398,6 @@ def test_hub_components_has_cleanup_removed_dongles_button():
 
 def test_service_discovery_includes_cleanup_removed_dongles(tmp_config_dir):
     """Published service discovery payload must contain cleanup_removed_dongles."""
-    import json
 
     gw, _ = _make_gateway()
     gw.publish_hub_discovery(TEST_HUB_ID, "INFO")
@@ -1600,7 +1583,6 @@ def test_gateway_clear_dongle_delegates(tmp_config_dir):
 
 def test_publish_remote_discovery_has_health_and_no_dongle_state(tmp_config_dir):
     """publish_remote_discovery generates health + restart; dongle_state not on remote device."""
-    import json
 
     gw, cfg = _make_gateway()
     remote_id = "test-remote-uuid-1234"
@@ -1626,7 +1608,6 @@ def test_publish_remote_discovery_has_health_and_no_dongle_state(tmp_config_dir)
 
 def test_publish_remote_discovery_has_restart_button(tmp_config_dir):
     """publish_remote_discovery generates a restart button component."""
-    import json
 
     gw, cfg = _make_gateway()
     remote_id = "test-remote-uuid-1234"
@@ -1652,7 +1633,6 @@ def test_publish_remote_discovery_has_restart_button(tmp_config_dir):
 
 def test_publish_hub_discovery_has_restart_button(tmp_config_dir):
     """publish_hub_discovery generates a restart button component."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_hub_discovery(TEST_HUB_ID, "INFO")
@@ -1781,7 +1761,6 @@ def test_build_remote_components_has_remove_button(tmp_config_dir):
 
 def test_publish_remote_discovery_has_remove_button(tmp_config_dir):
     """publish_remote_discovery generates a remove button component."""
-    import json
 
     gw, _ = _make_gateway()
     remote_id = "test-remote-uuid-1234"
@@ -1798,7 +1777,6 @@ def test_publish_remote_discovery_has_remove_button(tmp_config_dir):
 
 def test_publish_remote_discovery_has_cleanup_disconnected_dongles_button(tmp_config_dir):
     """publish_remote_discovery generates a cleanup_disconnected_dongles button component."""
-    import json
 
     gw, _ = _make_gateway()
     remote_id = "test-remote-uuid-1234"
@@ -1948,7 +1926,6 @@ def test_build_remote_components_has_log_level_entity():
 
 def test_publish_remote_discovery_has_dongle_entity(tmp_config_dir):
     """publish_remote_discovery publishes a dongle entity in the components payload."""
-    import json
 
     gw, cfg = _make_gateway()
     remote_id = "test-remote-uuid"
@@ -1965,7 +1942,6 @@ def test_publish_remote_discovery_has_dongle_entity(tmp_config_dir):
 
 def test_publish_remote_discovery_has_log_level_entity(tmp_config_dir):
     """publish_remote_discovery publishes a log_level entity in the components payload."""
-    import json
 
     from mqtt import LOG_LEVEL_OPTIONS
 
@@ -1983,7 +1959,6 @@ def test_publish_remote_discovery_has_log_level_entity(tmp_config_dir):
 
 def test_publish_hub_discovery_orphan_retention_entity(tmp_config_dir):
     """The hub device carries the Orphan retention number entity."""
-    import json
 
     gw, cfg = _make_gateway()
     gw.publish_hub_discovery(TEST_HUB_ID, "INFO")

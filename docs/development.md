@@ -14,7 +14,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
 | `tools/` | `capture_hid.py`, which records a dongle's traffic for protocol work. |
-| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the monthly rebuild). |
+| `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the monthly rebuild), `benchmark.py` (the hub's speed and memory with simulated sensors). |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
 ## Setup and everyday loop

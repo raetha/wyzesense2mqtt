@@ -694,7 +694,7 @@ def test_plausible_event_time_is_kept():
 
 
 # ---------------------------------------------------------------------------
-# die_temp — new field extracted from alarm/heartbeat/climate offset 0
+# die_temp, from alarm/heartbeat/climate offset 0
 # ---------------------------------------------------------------------------
 
 

@@ -855,7 +855,7 @@ def test_cleanup_removed_dongles_clears_sensors(tmp_config_dir, sample_config):
 
 
 # ---------------------------------------------------------------------------
-# T1 — _start_ws_listener passes a callable to WebSocketListener
+# _start_ws_listener passes a callable to WebSocketListener
 # ---------------------------------------------------------------------------
 
 
@@ -932,7 +932,7 @@ def test_start_ws_listener_hardens_existing_token_permissions(tmp_config_dir, sa
 
 
 # ---------------------------------------------------------------------------
-# T2 — DongleWorker.reconnect_remote stops old dongle and starts new one
+# DongleWorker.reconnect_remote stops old dongle and starts new one
 # ---------------------------------------------------------------------------
 
 
@@ -988,7 +988,7 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
 
 
 # ---------------------------------------------------------------------------
-# T3 — remote health frame publishes only to remote/<uuid>/health
+# remote health frame publishes only to remote/<uuid>/health
 # ---------------------------------------------------------------------------
 
 
@@ -1057,7 +1057,7 @@ def test_on_remote_health_change_does_not_call_publish_hub_health(tmp_config_dir
 
 
 # ---------------------------------------------------------------------------
-# T4 — Keypad subscriptions survive broker reconnect
+# Keypad subscriptions survive broker reconnect
 # ---------------------------------------------------------------------------
 
 
@@ -1070,7 +1070,7 @@ def test_keypad_subscribes_all_its_command_topics(tmp_config_dir, sample_config)
 
 
 # ---------------------------------------------------------------------------
-# T5 — Pairing mode activates and auto-deactivates
+# Pairing mode activates and auto-deactivates
 # ---------------------------------------------------------------------------
 
 
@@ -1108,7 +1108,7 @@ def test_on_mqtt_remote_pair_activates_pairing_and_deactivates(tmp_config_dir, s
 
 
 # ---------------------------------------------------------------------------
-# T6 — Hub restart command via MQTT
+# Hub restart command via MQTT
 # ---------------------------------------------------------------------------
 
 
@@ -1150,7 +1150,7 @@ def test_on_mqtt_hub_restart_does_not_call_os_exit_directly(tmp_config_dir, samp
 
 
 # ---------------------------------------------------------------------------
-# T7 — Remote health entity: only health topic published (dongle_state removed)
+# Remote health entity: only health topic published (dongle_state removed)
 # ---------------------------------------------------------------------------
 
 
@@ -1410,7 +1410,7 @@ def test_worker_stop_sets_stopped_flag(tmp_config_dir, sample_config):
 
 
 # ---------------------------------------------------------------------------
-# T8 — Remote restart forwarded via WebSocket
+# Remote restart forwarded via WebSocket
 # ---------------------------------------------------------------------------
 
 

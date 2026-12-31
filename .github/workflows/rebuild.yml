@@ -220,7 +220,7 @@ jobs:
             exit 0
           fi
           move() {
-            docker buildx imagetools create $DRY_RUN \
+            docker buildx imagetools create ${DRY_RUN:+"$DRY_RUN"} \
               -t "$1:$BUILD" -t "$1:${VERSION%.*}" -t "$1:latest" "$2"
           }
           move "$HUB" "$NEW_HUB"

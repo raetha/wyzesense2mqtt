@@ -309,7 +309,7 @@ def test_write_yaml_is_atomic(tmp_config_dir):
     path = cfg_module.config_path("atomic.yaml")
     assert cfg_module.write_yaml(path, {"a": 1}) is True
     assert cfg_module.write_yaml(path, {"a": 2}) is True
-    assert yaml.safe_load(open(path)) == {"a": 2}
+    assert cfg_module.read_yaml(path) == {"a": 2}
     assert not os.path.exists(f"{path}.tmp")
 
 
