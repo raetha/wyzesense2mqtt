@@ -605,7 +605,7 @@ def test_on_mqtt_keypad_add_pin_arms_capture(tmp_config_dir, sample_config):
     msg.payload = b"arm"
     worker._on_mqtt_keypad_add_pin(None, None, msg)
 
-    assert worker._keypad_pin_capture.get("KPADKPAD") is True
+    assert worker._keypad_pin_capture["KPADKPAD"] > time.monotonic()
 
 
 def test_on_mqtt_keypad_add_pin_unknown_mac_no_error(tmp_config_dir, sample_config):
@@ -654,7 +654,7 @@ def test_pin_capture_absorbed_on_pin_confirm_event(tmp_config_dir, sample_config
     worker._registry.state["KPADKPAD"] = {"online": True, "last_seen": __import__("time").time()}
 
     # Arm capture
-    worker._keypad_pin_capture["KPADKPAD"] = True
+    worker._keypad_pin_capture["KPADKPAD"] = time.monotonic() + 60
 
     # Synthesise a pin_confirm event
     event = MagicMock()
@@ -1906,26 +1906,6 @@ def test_remote_cleanup_disconnected_dongles_noop_when_all_healthy(tmp_config_di
 
     bridge._gateway.clear_dongle.assert_not_called()
     bridge._gateway.clear_sensor.assert_not_called()
-
-
-def test_on_mqtt_hub_ws_enabled_false_cleans_up_remote_chain(tmp_config_dir, sample_config):
-    """Disabling the WS listener triggers _remove_remote_chain for all remote workers."""
-    from unittest.mock import MagicMock, patch
-
-    bridge = _make_bridge_for_config_handlers(tmp_config_dir, sample_config)
-    bridge._ws_listener = MagicMock()
-    remote_id = "test-remote-uuid"
-    worker = MagicMock()
-    worker._remote_id = remote_id
-    bridge._workers = [worker]
-
-    msg = MagicMock()
-    msg.payload.decode.return_value = "false"
-
-    with patch("bridge.save_config"):
-        with patch.object(bridge, "_remove_remote_chain") as mock_remove:
-            bridge._on_mqtt_hub_ws_enabled(None, None, msg)
-            mock_remove.assert_called_once_with(remote_id)
 
 
 def test_on_mqtt_hub_ws_enabled_updates_config(tmp_config_dir, sample_config):

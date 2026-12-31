@@ -33,6 +33,8 @@ The whole project and raetha/home-assistant-apps, after 4.1.0. Method: every fil
 12. **As users run it:** PINs and MACs without quotes, a broken `sensors.yaml`, a broker that stops, refuses or loses everything, a dongle unplugged, cleaned up and plugged in again, a remote without a dongle. Not tried: real hardware (a keypad above all), a real Supervisor.
 13. **`repo-workflow`:** as described, except that `sync-dev` could overwrite something pushed to `dev` at the same moment, now fixed here and in the app repository.
 
+**Decided after the review, for 4.1.1:** no keypad PIN is valid until one is set, PIN capture ends after 2 minutes, remotes stay paired while the listener is off, and a new `config.yaml` is private.
+
 ## 2026-12-22: full review
 
 The whole project and raetha/home-assistant-apps, after 4.0.3, on Python 3.15. Method: the real hub and remote against a simulated dongle and a real broker, and every discovery payload through Home Assistant 2026.10.4.

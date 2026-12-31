@@ -143,13 +143,14 @@ def read_yaml(path: str, logger: logging.Logger | None = None) -> dict | None:
         return None
 
 
-def write_yaml(path: str, data: dict, logger: logging.Logger | None = None) -> bool:
+def write_yaml(path: str, data: dict, logger: logging.Logger | None = None, private: bool = False) -> bool:
     """Serialise *data* to a YAML file atomically. Returns True on success.
 
     The data is written to a temp file in the same directory and moved into
     place with os.replace(), so readers never observe a partially-written
     file and a crash mid-write leaves the previous file intact.  The new file
-    keeps the previous one's permissions and owner.
+    keeps the previous one's permissions and owner; without one, *private*
+    makes it readable by its owner only.
     """
     try:
         tmp_path = f"{path}.tmp"
@@ -160,6 +161,8 @@ def write_yaml(path: str, data: dict, logger: logging.Logger | None = None) -> b
                 if (previous.st_uid, previous.st_gid) != (os.geteuid(), os.getegid()):
                     with contextlib.suppress(OSError):  # only root may give a file away
                         os.fchown(f.fileno(), previous.st_uid, previous.st_gid)
+            elif private:
+                os.fchmod(f.fileno(), 0o600)
             f.write(yaml.safe_dump(data))
         os.replace(tmp_path, path)
         return True
@@ -311,9 +314,10 @@ def save_config(cfg: dict, logger: logging.Logger | None = None) -> bool:
     """Persist the current config dict to config/config.yaml.
 
     Removed keys are stripped before writing so they do not re-accumulate.
+    It holds the MQTT password, so a new one is private.
     """
     clean = {k: v for k, v in cfg.items() if k not in _REMOVED_KEYS and k not in _RENAMED_KEYS}
-    return write_yaml(config_path(MAIN_CONFIG_FILE), clean, logger)
+    return write_yaml(config_path(MAIN_CONFIG_FILE), clean, logger, private=True)
 
 
 def init_logging(log_level: str | None = None) -> logging.Logger:

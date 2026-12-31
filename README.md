@@ -181,7 +181,7 @@ Health is strictly scoped: the hub's health entity and container healthcheck ref
 The gateway keeps its files in its data directory (`/app/data` in Docker, `WS2M_DATA_DIR` elsewhere). Two are yours to edit, and shown below: `config.yaml` and `sensors.yaml`. The others, such as `state.yaml`, are ws2m's own.
 
 ### config.yaml
-This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. An environment variable left empty counts as not set (except `WS2M_DONGLE`, where it means no local dongle). Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
+This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. ws2m makes it readable by its owner only, since it holds your MQTT password. An environment variable left empty counts as not set (except `WS2M_DONGLE`, where it means no local dongle). Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
 ```yaml
 mqtt_host: <host>
 mqtt_port: 1883
@@ -215,7 +215,7 @@ log_level: INFO
 | `hass_discovery` | `true` | Publish HA MQTT discovery config. When false, ws2m clears all retained discovery config topics on startup. All `ws2m/` state and data topics continue to function normally — only the `homeassistant/` discovery payloads are suppressed. |
 | `dongle` | `auto` | Dongle path. `auto` detects all connected dongles automatically; `/dev/hidrawN` pins to one specific device; a directory (e.g. `/dev/ws2m-dongles`) uses every device node inside it. |
 | `orphan_retention_days` | `7` | Days an orphaned sensor's config is kept before automatic removal. Orphans show as unavailable and reactivate fully if they return within the window. `0` disables automatic removal. Also adjustable live from the hub device page in HA. |
-| `hub_ws_enabled` | `false` | Enable the WebSocket listener to accept connections from `ws2m-remote` instances. |
+| `hub_ws_enabled` | `false` | Enable the WebSocket listener to accept connections from `ws2m-remote` instances. Turning it off disconnects the remotes; they stay paired. |
 | `hub_ws_port` | `8765` | WebSocket listener port for remote connections. |
 | `hub_remote_pairing_seconds` | `60` | How long remote pairing mode remains active after pressing Enable remote pairing. |
 | `hub_ws_mdns` | `true` | Advertise the hub via mDNS so remotes can auto-discover without `WS2M_HUB_URL`. |
@@ -230,7 +230,7 @@ Many sensor settings can also be adjusted live from the Home Assistant device pa
 
 Sensors added via the `scan` MQTT command will populate this file automatically with the correct `sensor_type` and `sw_version`. Sensors that were previously paired and auto-discovered will default to `class: opening` and will not have `sw_version` set. For v1 devices `sw_version` is typically `19`; for v2 devices it is typically `23`.
 
-The **Keypad v2** supports an optional `pins` list for PIN validation. If omitted, every PIN counts as valid. See [docs/keypad.md](docs/keypad.md) for full details.
+The **Keypad v2** supports an optional `pins` list for PIN validation. Without any, no PIN is valid. See [docs/keypad.md](docs/keypad.md) for full details.
 
 The **Chime** supports optional `ring_id` (0–255, default 0), `volume` (1–9, default 5), and `repeat_count` (1–9, default 1) keys. These can also be adjusted live from the HA device page — changes are written back to this file automatically.
 
@@ -320,7 +320,7 @@ Home Assistant simply needs to be configured with the MQTT broker that the gatew
 
 These can also be set directly in `sensors.yaml` and applied via [Reload](#reload-sensors).
 
-The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` binary sensor, and PIN management entities (`PIN count` sensor, `Arm PIN capture` button, `Clear all PINs` button). To add a PIN: press **Arm PIN capture** in HA, then enter the PIN on the physical keypad — ws2m captures it and adds it to the configured list automatically. See [docs/keypad.md](docs/keypad.md) for how to connect it to your alarm.
+The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` binary sensor, and PIN management entities (`PIN count` sensor, `Arm PIN capture` button, `Clear all PINs` button). To add a PIN: press **Arm PIN capture** in HA, then enter the PIN on the physical keypad within 2 minutes — ws2m captures it and adds it to the configured list automatically. See [docs/keypad.md](docs/keypad.md) for how to connect it to your alarm.
 
 The **Wyze Video Doorbell V1 Chime** (WCHIME1) creates a `button` entity to trigger playback and `number` entities for ring tone, volume, and repeat count. These settings are adjustable directly from the HA device page and are persisted to `sensors.yaml` automatically. It's a mains-powered accessory, so — unlike other sensor types — it does not get `battery`/`battery_voltage` diagnostic entities; it still gets signal strength and chip temperature.
 
