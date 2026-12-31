@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 
 # Allow running from the wyzesense2mqtt/ directory directly
@@ -112,6 +113,52 @@ def _schema_from_topic(topic: str, hass_root: str) -> str:
     return "v2" if topic.startswith(f"{hass_root}/device/") else "v1 (legacy per-entity)"
 
 
+def _load_registry_file(name: str) -> dict:
+    """Read sensors.yaml or state.yaml; stop if one that exists can't be read.
+
+    Going on without it would take every sensor for an orphan, and --apply would write an empty
+    file over the user's.
+    """
+    path = config_path(name)
+    if not os.path.isfile(path):
+        return {}
+    data = read_yaml(path, LOGGER)
+    if data is None:
+        sys.exit(f"Error: {path} could not be read (the reason is above). Fix it and try again; nothing was changed.")
+    # An unquoted MAC made only of digits is read as a number.
+    return {str(key): value for key, value in data.items()}
+
+
+def _connect(cfg: dict) -> mqtt.Client:
+    """Return a client whose connection the broker has accepted, or stop with the reason it wasn't."""
+    answered = threading.Event()
+    refusals: list[str] = []
+
+    def _on_connect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            refusals.append(str(reason_code))
+        answered.set()
+
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=f"{cfg['mqtt_client_id']}_mqtt_tool",
+    )
+    client.username_pw_set(username=cfg["mqtt_username"], password=cfg["mqtt_password"])
+    client.on_connect = _on_connect
+    where = f"{cfg['mqtt_host']}:{cfg['mqtt_port']}"
+    try:
+        client.connect(cfg["mqtt_host"], port=cfg["mqtt_port"], keepalive=cfg["mqtt_keepalive"])
+    except OSError as exc:
+        sys.exit(f"Error: could not reach the MQTT broker at {where}: {exc}")
+    client.loop_start()
+    if not answered.wait(10):
+        refusals.append("no answer")
+    if refusals:
+        client.loop_stop()
+        sys.exit(f"Error: the MQTT broker at {where} did not accept the connection: {refusals[0]}")
+    return client
+
+
 # ---------------------------------------------------------------------------
 # cleanup-discovery command
 # ---------------------------------------------------------------------------
@@ -143,30 +190,19 @@ def run_cleanup_discovery(apply: bool = False, listen_seconds: int = 5) -> None:
             except json.JSONDecodeError:
                 LOGGER.debug(f"Ignoring non-JSON retained payload on {msg.topic}")
 
-    client = mqtt.Client(
-        mqtt.CallbackAPIVersion.VERSION2,
-        client_id=f"{cfg['mqtt_client_id']}_mqtt_tool",
-    )
-    client.username_pw_set(username=cfg["mqtt_username"], password=cfg["mqtt_password"])
+    # sensors.yaml is one file for the whole fleet; which dongle owns a sensor is in state.yaml.
+    known_macs = set(_load_registry_file(SENSORS_CONFIG_FILE))
+
+    client = _connect(cfg)
     client.on_message = _on_message
-    client.connect(cfg["mqtt_host"], port=cfg["mqtt_port"], keepalive=cfg["mqtt_keepalive"])
 
     hass_root = cfg["hass_topic_root"]
     for wildcard in _DISCOVERY_WILDCARDS:
         adjusted = wildcard.replace("homeassistant", hass_root, 1)
         client.subscribe(adjusted)
 
-    client.loop_start()
     LOGGER.info(f"Listening for retained discovery topics for {listen_seconds}s…")
     time.sleep(listen_seconds)
-
-    # Load known sensors from the flat registry file (<data>/sensors.yaml —
-    # one file for the whole fleet; dongle ownership lives in state.yaml).
-    known_macs: set[str] = set()
-    sensors_path = config_path(SENSORS_CONFIG_FILE)
-    if os.path.isfile(sensors_path):
-        sensors_config = read_yaml(sensors_path, LOGGER) or {}
-        known_macs.update(sensors_config.keys())
 
     # Identify orphans
     orphans: list[tuple[str, str, dict]] = []
@@ -244,8 +280,8 @@ def run_remove_dongle(dongle_mac: str, apply: bool = False) -> None:
         LOGGER.error("Could not load config – is config.yaml in the data directory, and valid?")
         return
 
-    sensors_config: dict = read_yaml(config_path(SENSORS_CONFIG_FILE), LOGGER) or {}
-    state: dict = read_yaml(config_path(SENSOR_STATE_FILE), LOGGER) or {}
+    sensors_config = _load_registry_file(SENSORS_CONFIG_FILE)
+    state = _load_registry_file(SENSOR_STATE_FILE)
     known_macs = sorted({e["dongle"] for e in state.values() if isinstance(e, dict) and e.get("dongle")})
     if dongle_mac not in known_macs:
         LOGGER.error(f"Dongle MAC {dongle_mac!r} not found in state.yaml. Known MACs: {known_macs or ['(none)']}")
@@ -269,14 +305,7 @@ def run_remove_dongle(dongle_mac: str, apply: bool = False) -> None:
         print("\nDry run — nothing changed.  Re-run with --apply to make these changes.")
         return
 
-    # Connect to MQTT
-    client = mqtt.Client(
-        mqtt.CallbackAPIVersion.VERSION2,
-        client_id=f"{cfg['mqtt_client_id']}_mqtt_tool",
-    )
-    client.username_pw_set(username=cfg["mqtt_username"], password=cfg["mqtt_password"])
-    client.connect(cfg["mqtt_host"], port=cfg["mqtt_port"], keepalive=cfg["mqtt_keepalive"])
-    client.loop_start()
+    client = _connect(cfg)
 
     # Clear sensor topics
     for mac in sensor_macs:

@@ -91,6 +91,8 @@ def main() -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         stream=sys.stdout,
     )
+    # At DEBUG it logs what it sends and receives, most of a remote's token included.
+    logging.getLogger("websockets").setLevel(logging.INFO)
     logger = logging.getLogger("ws2m")
     print(f"WyzeSense2MQTT remote {BUILD} starting — logs follow")
 
@@ -129,6 +131,9 @@ def main() -> None:
     except KeyboardInterrupt:
         logger.info("Interrupted; shutting down")
         remote.stop()
+    except RuntimeError as err:
+        logger.error(f"Fatal startup error: {err}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

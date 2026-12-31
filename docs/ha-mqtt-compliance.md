@@ -4,8 +4,8 @@ This file tracks the Home Assistant / MQTT integration version against which the
 
 ## Last verified
 
-- **Home Assistant version:** 2026.10.4, by feeding every discovery payload and one message of each kind to its MQTT integration: all 101 entities are created, with nothing in the log. The release notes up to 2026.12.3 have no change to the discovery format.
-- **Reviewed:** 2026-12-22
+- **Home Assistant versions:** 2026.10.4, 2026.12.4 and 2027.1.0b0, each run for real against a Mosquitto broker holding every discovery payload and one message of each kind. All 99 entities of 12 devices are created and available, with nothing about them in the log.
+- **Reviewed:** 2026-12-31
 
 ## Discovery format in use
 
@@ -110,7 +110,7 @@ To handle this (now and for any future discovery format change), there's a small
 
 If a future HA/MQTT change means the topic structure needs to change again:
 
-1. Add a `_migrate_to_v3(client, config, logger, mac, type, wait)` function in `mqtt.py` that clears whatever topics **v2** (the current format) published — i.e. the cleaner for version *N* always clears what version *N* itself published, so it can be run when migrating *away* from that version.
+1. Add a `_migrate_to_v3` function with the same arguments as `_migrate_to_v2` in `mqtt.py` that clears whatever topics **v2** (the current format) published — i.e. the cleaner for version *N* always clears what version *N* itself published, so it can be run when migrating *away* from that version.
 2. Append `_migrate_to_v3` to `_MIGRATION_STEPS` in `mqtt.py`.
 3. Update `MqttGateway.publish_sensor_discovery()` to publish the new v3 format.
 4. Add a builder function to `_COMPONENT_BUILDERS` if the component structure changes.
@@ -122,8 +122,6 @@ Existing installs will then automatically clear their v2 (and, if still pending,
 ## For future reviewers
 
 When updating this again:
-1. Check the current MQTT discovery schema at
-   <https://www.home-assistant.io/integrations/mqtt/> (the "MQTT Discovery"
-   section), specifically for changes to the `components`/device-based format, `origin`, and entity-naming (`has_entity_name`) conventions.
+1. Check the current MQTT discovery schema at <https://www.home-assistant.io/integrations/mqtt/> (the "MQTT Discovery" section), specifically for changes to the `components`/device-based format, `origin`, and entity-naming (`has_entity_name`) conventions.
 2. Update the "Last verified" version/date above.
 3. Re-test discovery by deleting a sensor's retained config topic, restarting the bridge, and confirming entities appear correctly named under a single device in Settings → Devices & Services → MQTT.

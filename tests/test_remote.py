@@ -1,12 +1,13 @@
 """
 Tests for the Remote class and helpers in remote/remote.py.
 
-All tests use mocks — no real HID device or network is involved.
+No real HID device or network is involved.
 """
 
 import json
 import os
 import pathlib
+import subprocess
 import sys
 from unittest.mock import MagicMock
 
@@ -611,3 +612,35 @@ class TestSupervisorRelays:
         sup.stop()
         for relay in sup._relays:
             relay.stop.assert_called_once()
+
+
+class TestLostDongle:
+    def test_the_old_device_is_closed_and_looked_for_again(self, tmp_path, monkeypatch):
+        """Linux keeps a removed device's name for as long as it's open, so the dongle would come back elsewhere."""
+        import remote as remote_mod
+
+        relay = _make_supervisor(tmp_path)._make_relay("/dev/hidraw1")
+        relay._fd, other_end = os.pipe()
+        lost = relay._fd
+        monkeypatch.setattr(remote_mod.os, "read", MagicMock(side_effect=OSError(19, "No such device")))
+        searched = []
+        monkeypatch.setattr(relay, "_dongle_reconnect_loop", lambda ws, stop: searched.append(relay._fd))
+        os.write(other_end, b"x")
+        ws = MagicMock()
+        ws.recv.side_effect = TimeoutError
+        for _ in range(2):  # and again on the next connection, with nothing open
+            relay._bidirectional_forward(ws)
+        os.close(other_end)
+        assert searched == [None, None]
+        with pytest.raises(OSError):
+            os.fstat(lost)
+
+    def test_no_dongle_at_start_is_one_line(self, tmp_path):
+        env = {"PATH": os.environ["PATH"], "WS2M_DATA_DIR": str(tmp_path), "WS2M_HUB_URL": "ws://127.0.0.1:1"}
+        entry = pathlib.Path(__file__).resolve().parent.parent / "remote" / "__main__.py"
+        result = subprocess.run(
+            [sys.executable, str(entry), "--dongle", str(tmp_path)], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 1
+        assert "contains no character devices" in result.stdout
+        assert "Traceback" not in result.stdout + result.stderr

@@ -65,7 +65,7 @@ from bridge import RemoteTransport
 # (remotes_path/<remote_id>/token) and as an MQTT topic segment throughout
 # bridge.py.  Restrict it to a safe, hostname-like charset so it can never
 # contain a path separator, "..", or an MQTT wildcard ("+", "#").
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 # Sane upper bound on a remote's claimed replay queue depth.  The remote's own
 # ring buffer defaults to 500 frames; this is a generous ceiling so a
@@ -84,7 +84,7 @@ def _is_safe_identifier(value: str) -> bool:
     """
     if value in (".", ".."):
         return False
-    return bool(_SAFE_ID_RE.match(value))
+    return bool(_SAFE_ID_RE.fullmatch(value))
 
 
 class WebSocketListener:

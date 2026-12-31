@@ -317,7 +317,8 @@ jobs:
             fi
           fi
           if [ "$released" = true ]; then
-            git push --force origin origin/main:refs/heads/dev
+            # Fails if dev has moved since it was compared, instead of dropping what was pushed.
+            git push --force-with-lease="dev:$(git rev-parse origin/dev)" origin origin/main:refs/heads/dev
             echo "dev reset to main"
           else
             echo "dev has changes that aren't on main: left as it is"

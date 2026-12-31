@@ -6,16 +6,18 @@ The Wyze Sense V2 Keypad (`WSKP1`) is supported as a bridge device. This page ex
 
 ## How the keypad is bridged
 
-ws2m is a **pure bridge** — it publishes exactly what the keypad reports over the USB dongle, with no internal state machine or countdown timers of its own. All alarm logic (entry delays, exit delays, arming sequences, PIN validation decisions) belongs in Home Assistant or Alarmo.
+ws2m is a **bridge**: it publishes what the keypad reports over the USB dongle, checks PINs against the list you give it, and passes the alarm's state back to the keypad. All alarm logic (entry and exit delays, arming, what a valid PIN does) belongs in Home Assistant or Alarmo.
 
-The keypad sends four distinct event types:
+The keypad's messages are read as the Wyze Hub's were captured by others; nobody has yet reported trying it with ws2m on a real keypad. If you have one, please [tell us how it goes](https://github.com/raetha/wyzesense2mqtt/issues).
+
+The keypad sends these events:
 
 | Event | When | What ws2m publishes |
 |---|---|---|
-| **Mode** | User presses a mode button (Away, Home, Off/Disarm, Alarm) | `alarm_mode` = `armed_away` / `armed_home` / `disarmed` / `triggered` |
-| **Motion** | PIR sensor on the keypad face fires | `motion` = `active` / `inactive` |
-| **PIN start** | User starts entering a PIN (no digits yet) | Logged only; no MQTT publish |
-| **PIN confirm** | User finishes entering a PIN | `pin_valid` = `true`/`false` on `…/sensor/<mac>/pin` |
+| **Mode** | A button is pressed (Disarm, Home, Away, or the panic button on the side) | `alarm_mode` = `armed_away` / `armed_home` / `disarmed` / `triggered` |
+| **Motion** | The motion sensor in the keypad notices someone, or no longer does | `motion` = `active` / `inactive` |
+| **PIN start** | Someone starts entering a PIN (no digits yet) | Logged only; no MQTT publish |
+| **PIN confirm** | Someone finishes entering a PIN | `pin_valid` = `true`/`false` on `…/sensor/<mac>/pin` |
 
 ---
 
@@ -65,7 +67,7 @@ Published on every PIN confirm event. PIN validation against your configured PIN
 }
 ```
 
-> **Security note:** ws2m does not publish the PIN digits themselves, only `pin_valid`. The raw digits never appear in the MQTT payload.
+> **Security note:** ws2m never publishes or logs the PIN digits, only `pin_valid`.
 
 ### Command topic
 
@@ -73,7 +75,9 @@ Published on every PIN confirm event. PIN validation against your configured PIN
 ws2m/sensor/<mac>/set
 ```
 
-ws2m subscribes to this topic so that Home Assistant or Alarmo can reflect the current alarm state back to the keypad's discovery entity. Send one of: `disarmed`, `armed_home`, `armed_away`, `triggered`.
+Publish the alarm's state here whenever it changes: ws2m shows it on the keypad's alarm panel in Home Assistant and [tells the keypad](#what-the-keypad-shows). It takes the states of any Home Assistant alarm panel, such as `disarmed`, `arming`, `armed_home`, `armed_away`, `pending` or `triggered`.
+
+ws2m repeats the state on the state topic as `{"alarm_mode": "…"}`, without `battery`. That's how an automation can tell it from a pressed button.
 
 ### Availability topic
 
@@ -114,8 +118,8 @@ PINs can be managed from either the Home Assistant device page or by editing `se
 Each keypad device in HA has three PIN management entities:
 
 - **PIN count** — a sensor showing how many PINs are currently configured.
-- **Arm PIN capture** — press this button to arm ws2m for capture, then enter the new PIN on the physical keypad within the next keypress cycle. ws2m adds it to the configured list automatically and updates the PIN count.
-- **Clear all PINs** — removes every configured PIN from `sensors.yaml`. After clearing, all PIN entries are treated as valid until new PINs are added.
+- **Arm PIN capture** — press this button, then enter the new PIN on the keypad. ws2m adds the next PIN anyone enters, however much later, so do it right away.
+- **Clear all PINs** — removes every configured PIN from `sensors.yaml`. After that every PIN counts as valid until you add one.
 
 ### Managing PINs via sensors.yaml
 
@@ -130,7 +134,7 @@ KPADKPAD:
     - "5678"
 ```
 
-If `pins` is omitted or empty, **all PIN entries are treated as valid** (`pin_valid: true`). This is useful if you want to handle PIN logic entirely in HA automations.
+If `pins` is omitted or empty, **every PIN counts as valid** (`pin_valid: true`). Add at least one before an automation disarms on a valid PIN, or anyone can.
 
 A single PIN can also be given as a plain string rather than a list:
 
@@ -138,116 +142,89 @@ A single PIN can also be given as a plain string rather than a list:
 pins: "1234"
 ```
 
-> **Note:** PIN digits are stored as strings. Use quoted values (`"1234"`, not `1234`) to avoid YAML treating leading zeros as octal.
+> **Note:** Put PINs in quotes. Without them, YAML drops a leading zero (`0123` isn't `"0123"`).
 
 ---
 
-## Using Alarmo (recommended)
+## Using it with an alarm
 
-[Alarmo](https://github.com/nielsfaber/alarmo) is a full-featured HA alarm panel integration that handles everything the keypad expects: entry delays, exit delays, arming sequences, sirens, and notifications. It integrates cleanly with ws2m because it uses the same `alarm_control_panel` MQTT interface.
+Two things have to be connected: the keypad's buttons and PINs to your alarm, and your alarm's state to the keypad. The automations below work with any `alarm_control_panel`, such as [Alarmo](https://github.com/nielsfaber/alarmo) (recommended, since it handles entry and exit delays, sirens and notifications) or Home Assistant's own manual alarm. Replace `<mac>` and `alarm_control_panel.my_alarm`.
 
-### Basic setup
+### From the keypad to the alarm
 
-1. Install Alarmo via HACS (or manually).
-2. Open **Alarmo → Configuration → MQTT**.
-3. Set the **state topic** to `ws2m/sensor/<mac>` and the **command topic** to `ws2m/sensor/<mac>/set`.
-4. Set the **state payload** field to use `alarm_mode` from the JSON:
-
-   ```
-   {{ value_json.alarm_mode }}
-   ```
-
-5. Under **Alarmo → Configuration → Codes**, add the PINs that should disarm the system. You can do PIN validation entirely in Alarmo and skip the `pins` key in `sensors.yaml` (set `pins` to empty or omit it).
-
-### Entry and exit delays
-
-Alarmo handles these natively — no configuration in ws2m is needed. When Alarmo is arming, it publishes an intermediate `arming` state to the command topic, which ws2m reflects on the state topic. When it is counting down an entry delay, it publishes `pending`. The keypad display is driven by whatever state HA publishes back via the command topic.
-
-### Triggering the alarm
-
-The keypad has a physical panic/alarm button that sends `alarm_mode: triggered` to the state topic. In Alarmo, create a trigger rule on the `alarm_control_panel` entity reaching `triggered` state to sound your siren or send notifications.
-
----
-
-## Using HA automations (without Alarmo)
-
-If you prefer not to use Alarmo, the same keypad data is accessible via MQTT topics and the HA `mqtt` integration.
-
-### Arming Away on keypad press
+The buttons arm it, or set it off with the panic button:
 
 ```yaml
-alias: Keypad – Arm Away
-trigger:
-  - platform: mqtt
+alias: Keypad buttons
+triggers:
+  - trigger: mqtt
     topic: ws2m/sensor/<mac>
-    value_template: "{{ value_json.alarm_mode }}"
-    payload: "armed_away"
-condition: []
-action:
-  - service: alarm_control_panel.alarm_arm_away
+conditions:
+  # Only a button's message has "battery"; the alarm's own state, repeated here by ws2m, doesn't.
+  - condition: template
+    value_template: >
+      {{ 'battery' in trigger.payload_json and
+         trigger.payload_json.alarm_mode | default in ('armed_home', 'armed_away', 'triggered') }}
+actions:
+  - action: >
+      alarm_control_panel.alarm_{{ {'armed_home': 'arm_home', 'armed_away': 'arm_away', 'triggered': 'trigger'}[trigger.payload_json.alarm_mode] }}
     target:
       entity_id: alarm_control_panel.my_alarm
+mode: queued
 ```
 
-### Disarming on valid PIN
-
-ws2m publishes `pin_valid: true` when the keypad user enters a PIN that matches your `sensors.yaml` list. Use this to trigger disarming:
+A valid PIN disarms it. **[Add a PIN](#configuring-pins) first:** without any, every PIN counts as valid. The Disarm button isn't used here, since it doesn't ask for a PIN by itself.
 
 ```yaml
-alias: Keypad – Disarm on valid PIN
-trigger:
-  - platform: mqtt
+alias: Keypad PIN disarms
+triggers:
+  - trigger: mqtt
     topic: ws2m/sensor/<mac>/pin
-    value_template: "{{ value_json.pin_valid }}"
-    payload: "True"
-condition: []
-action:
-  - service: alarm_control_panel.alarm_disarm
+conditions:
+  - condition: template
+    value_template: "{{ trigger.payload_json.pin_valid }}"
+actions:
+  - action: alarm_control_panel.alarm_disarm
     target:
       entity_id: alarm_control_panel.my_alarm
+    data:
+      code: "1234" # a code your alarm accepts; leave "data" out if it needs none
 ```
 
-### Entry delay (manual)
+ws2m checks the PIN and never passes the digits on, so the alarm can't check them itself.
 
-If you want a 30-second entry delay before triggering the alarm, use a `wait_for_trigger` or a counter helper:
+### From the alarm to the keypad
 
 ```yaml
-alias: Keypad – Entry delay before alarm
-trigger:
-  - platform: state
+alias: Alarm state to keypad
+triggers:
+  - trigger: state
     entity_id: alarm_control_panel.my_alarm
-    to: "triggered"
-action:
-  - delay:
-      seconds: 30
-  - condition: state
-    entity_id: alarm_control_panel.my_alarm
-    state: "triggered"   # still triggered after the delay? then fire.
-  - service: notify.mobile_app_phone
+actions:
+  - action: mqtt.publish
     data:
-      message: "Alarm triggered!"
+      topic: ws2m/sensor/<mac>/set
+      payload: "{{ trigger.to_state.state }}"
 ```
 
-> Alarmo handles all of this automatically. Manual automations are best suited for simple setups where you do not need countdown timers on the keypad display.
+With Alarmo you can use its MQTT settings instead: enable MQTT there and set the **state topic** to `ws2m/sensor/<mac>/set`. That's the topic Alarmo publishes its state to. Leave its command topic alone: the keypad's messages aren't commands Alarmo understands, which is what the first automation is for.
 
 ---
 
 ## Known limitations
 
-### Keypad display feedback — partially confirmed
+### What the keypad shows
 
-When HA or Alarmo sends a command to the keypad command topic (e.g. after arming), ws2m forwards that state to the dongle using `CMD_SEND_KEYPAD_EVENT` (`0x53/0x53`), which the dongle relays to the keypad over RF.  This should update the keypad's indicator LEDs and display to reflect the current alarm state.
+When it gets the alarm's state on the command topic, ws2m sends the keypad the message the Wyze Hub uses for it. The keypad knows four states:
 
-The packet structure for this command was confirmed from [AK5nowman/WyzeSense](https://github.com/AK5nowman/WyzeSense), a C# library that reverse engineered the dongle protocol using Ghidra.  The state byte mapping used is:
-
-| HA state | State byte |
+| Alarm state | Sent as |
 |---|---|
-| `disarmed` | `0x01` |
-| `armed_home` | `0x02` |
-| `armed_away` | `0x03` |
-| `triggered` | `0x04` |
+| `disarmed`, `arming`, `disarming` | disarmed |
+| `armed_home`, `armed_night` | home |
+| `armed_away`, `armed_vacation`, `armed_custom_bypass` | away |
+| `pending`, `triggered` | alarm |
 
-What has **not** been confirmed with physical hardware is whether this command also triggers audible feedback (beep/tone) on the keypad speaker, or only drives the LEDs.  If you have a keypad and can test this, please open a GitHub issue with your findings — see [`docs/protocol.md`](protocol.md) for what to include.
+The Wyze Hub also answers each button, asks for a PIN after one, and tells the keypad the state when its motion sensor wakes it. ws2m doesn't do that yet, so the keypad's own lights and sounds may not follow what you do on it. If you have a keypad and can test this, please open an issue; [`docs/protocol.md`](protocol.md) has what is known.
 
 ### `CMD_PLAY_CHIME` does not apply to the keypad
 
@@ -261,7 +238,7 @@ The `CMD_PLAY_CHIME` command (`0x53/0x70`) sends audio to paired **Wyze Sense Ch
 Edit `sensors.yaml` and set `sensor_type: keypad` for the keypad MAC, then press **Reload config** on the hub's device page or restart ws2m.
 
 **`pin_valid` is always `false`.**  
-Check that the `pins` list in `sensors.yaml` contains strings, not integers: `- "1234"` not `- 1234`. YAML bare numbers will not match the keypad's ASCII digit stream. You can verify the current PIN count from the **PIN count** sensor entity on the HA device page.
+Check the `pins` list in `sensors.yaml`, with the PINs in quotes. The **PIN count** sensor on the HA device page shows how many ws2m has.
 
 **Motion events stop arriving.**  
 The keypad PIR has a cooldown period of roughly 60 seconds between `active` events. If the sensor is quiet for more than 4 hours, ws2m will mark it offline — this is normal availability timeout behaviour and does not affect the alarm control panel entity.

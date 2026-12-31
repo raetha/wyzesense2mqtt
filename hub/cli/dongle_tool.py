@@ -259,9 +259,16 @@ def cmd_chime(dongle: dp.Dongle, args) -> None:
 def cmd_raw(dongle: dp.Dongle, args) -> None:
     """Send a raw hex packet to the dongle (diagnostic use).
 
-    Bytes should be comma-separated hex values, e.g. 'aa,55,43,05,27,00,6f'
+    Bytes should be comma-separated hex values, e.g. 'aa,55,43,03,27,01,6c'
     """
-    data = bytes(int(x, 16) for x in args.bytes.strip().split(","))
+    try:
+        data = bytes(int(x, 16) for x in args.bytes.strip().split(","))
+        valid = dp.Packet.parse(data) is not None
+    except (ValueError, EOFError):
+        valid = False
+    if not valid:
+        print("Error: not a whole packet. Give comma-separated hex bytes, ending in the right checksum.")
+        return
     print(f"Sending: {dp.bytes_to_hex(data)}")
     dongle.send_raw(data)
 
@@ -318,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
     chime_p.add_argument("volume", help="Volume (1–9)")
 
     raw_p = sub.add_parser("raw", help="Send raw hex bytes to the dongle (diagnostic)")
-    raw_p.add_argument("bytes", help="Comma-separated hex bytes, e.g. 'aa,55,43,05,27,00,6f'")
+    raw_p.add_argument("bytes", help="Comma-separated hex bytes, e.g. 'aa,55,43,03,27,01,6c'")
 
     return parser
 

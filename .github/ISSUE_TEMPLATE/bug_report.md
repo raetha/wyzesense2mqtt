@@ -1,50 +1,25 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Something doesn't work as it should
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-## Describe the Bug
+**What happens, and what did you expect?**
 
-A clear and concise description of what the bug is.
+**How to reproduce it**
 
-### Steps To Reproduce
+**Your setup**
 
-Steps to reproduce the behavior:
+- ws2m version (the first line of its log):
+- How you run it (Docker, Home Assistant app, systemd):
+- Dongle, and the sensors it's about:
+- Is a remote involved?
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+**Log**
 
-### Expected Behavior
+With `log_level: DEBUG`, around the time it happened. Check that your MQTT password isn't in it.
 
-A clear and concise description of what you expected to happen.
-
-### Screenshots
-
-If applicable, add screenshots to help explain your problem.
-
-### Desktop
-
-Please complete the following information:
-
-- OS: [e.g. iOS]
-- Browser: [e.g. Chrome, Safari]
-- Version: [e.g. 22]
-
-### Smartphone
-
-Please complete the following information:
-
-- Device: [e.g. iPhone 6]
-- OS: [e.g. iOS 8.1]
-- Browser: [e.g. Stock Browser, Safari]
-- Version [e.g. 22]
-
-## Additional Context
-
-Add any other context about the problem here.
+For a sensor that isn't handled correctly, a [capture](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/contributing-hid-captures.md) helps most.

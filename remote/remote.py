@@ -64,6 +64,7 @@ working dongle, removed when every dongle is lost (a container restart may
 re-enumerate).  Per-dongle state is visible in HA regardless.
 """
 
+import errno
 import json
 import logging
 import os
@@ -327,8 +328,7 @@ class DongleRelay:
         try:
             self._get_dongle_mac()
         except Exception:
-            os.close(self._fd)
-            self._fd = None
+            self._close_hid()
             raise
         self._logger.info(f"Dongle MAC={self._dongle_mac!r}  remote_id={self._remote_id!r}")
         self._connection_loop()
@@ -336,13 +336,7 @@ class DongleRelay:
     def stop(self) -> None:
         """Signal the relay to exit gracefully."""
         self._stop.set()
-        fd = self._fd
-        if fd is not None:
-            self._fd = None
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        self._close_hid()
 
     # ------------------------------------------------------------------
     # Token management
@@ -382,10 +376,18 @@ class DongleRelay:
         self.dongle_ok = True
         self._logger.debug(f"Opened HID device: {self._device}")
 
+    def _close_hid(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def _read_hid_frame(self, timeout: float = 1.0) -> bytes | None:
         """Read one 64-byte HID report, returning None on timeout."""
         if self._fd is None:
-            raise RuntimeError("HID device is not open")
+            raise OSError(errno.ENODEV, "the dongle isn't open")
         r, _, _ = select.select([self._fd], [], [], timeout)
         if not r:
             return None
@@ -393,7 +395,7 @@ class DongleRelay:
 
     def _write_hid(self, data: bytes) -> None:
         if self._fd is None:
-            raise RuntimeError("HID device is not open")
+            raise OSError(errno.ENODEV, "the dongle isn't open")
         os.write(self._fd, data)
 
     def _get_dongle_mac(self) -> None:
@@ -510,6 +512,8 @@ class DongleRelay:
                     except OSError as exc:
                         self._logger.error(f"Dongle read error: {exc} — entering reconnect loop")
                         self.dongle_ok = False
+                        # While it's open, Linux keeps the old device name and the dongle comes back under a new one.
+                        self._close_hid()
                         try:
                             ws.send(json.dumps({"type": "remote_unhealthy", "reason": "dongle_lost"}))
                         except Exception:
@@ -612,12 +616,11 @@ class DongleRelay:
             fd = os.open(path, os.O_RDWR)
         except OSError:
             return False
-        old_fd, self._fd = self._fd, fd
+        self._fd = fd
         try:
             self._get_dongle_mac_probe()
         except (OSError, RuntimeError):
-            os.close(fd)
-            self._fd = old_fd
+            self._close_hid()
             return False
         self._device = path
         self.dongle_ok = True

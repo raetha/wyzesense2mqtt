@@ -13,7 +13,7 @@ How WyzeSense2MQTT is built, tested and released. User documentation is the [REA
 | `docker/` | `Dockerfile.hub`, `Dockerfile.remote`. |
 | `examples/` | Compose files, `.env` examples, systemd units, the udev rule. |
 | `tests/` | pytest suite. `test_end_to_end.py` runs the real hub and remote against `simulated_dongle.py`; hardware tests are marked `dongle`. |
-| `tools/` | Capture and fuzzing helpers for protocol work. |
+| `tools/` | `capture_hid.py`, which records a dongle's traffic for protocol work. |
 | `scripts/` | `run_tests.sh`, `test_image.sh` (smoke-tests a built image), `release_notes.py`, `dev_build.py` (whether to publish a test build, and its number), `rebuild.py` (for the monthly rebuild). |
 | `CHANGELOG.md` | One changelog for hub and remote, which release together. |
 
@@ -57,7 +57,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 Repository settings (owner, one time):
 
-- **Settings → Rules → Rulesets**: one for `main`, the default branch (no deletion, no force pushes, a pull request before merging, squash only). **Require status checks:** `CI passed` (the gate job in `build.yml`). **Require code scanning results:** CodeQL.
+- **Settings → Rules → Rulesets**: one for `main`, the default branch (no deletion, no force pushes, a pull request before merging, squash only). **Require status checks:** `CI passed` (the gate job in `build.yml`). **Require code scanning results:** CodeQL. **Require code quality results:** errors.
 - **Settings → General → Pull Requests**: allow only squash merging, and **Automatically delete head branches**.
 - **Settings → Branches → classic branch protection rule for `dev`**: nothing required, deletions not allowed (so auto-delete never removes `dev` after a release pull request), **force pushes allowed** (sync-dev resets `dev` with one). A classic rule, not a ruleset: a ruleset's "Restrict deletions" has been reported not to stop auto-delete when an admin can bypass it.
 - **Settings → Secrets and variables → Actions**: `HA_APPS_PAT`, a token with contents write access to raetha/home-assistant-apps (to send it the version just published).

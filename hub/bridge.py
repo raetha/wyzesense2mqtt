@@ -76,6 +76,10 @@ MQTT topics (v2 schema)
   <self_topic_root>/remote/<uuid>/status                  — remote online/offline (retained)
   <self_topic_root>/remote/<uuid>/health                  — remote health, aggregated over its dongles (retained)
   <self_topic_root>/remote/<uuid>/connected_dongles       — count of working remote dongles (retained)
+  <self_topic_root>/remote/<uuid>/dongle                  — remote dongle setting (retained)
+  <self_topic_root>/remote/<uuid>/dongle/set              — remote dongle setting command
+  <self_topic_root>/remote/<uuid>/log_level               — remote log level (retained)
+  <self_topic_root>/remote/<uuid>/log_level/set           — remote log level command
   <self_topic_root>/remote/<uuid>/restart/set                      — remote restart command
   <self_topic_root>/remote/<uuid>/remove                           — remove remote and clear all its topics
   <self_topic_root>/remote/<uuid>/cleanup_disconnected_dongles     — clear topics/data for failed remote dongles
@@ -127,6 +131,22 @@ DONGLE_SCAN_INTERVAL_SECONDS = 30
 # library.  It wraps an authenticated WebSocket connection from a ws2m-remote process
 # and presents the same Transport interface that Dongle uses for local HID fds.
 # ---------------------------------------------------------------------------
+
+
+# What to tell a keypad for each alarm state of Home Assistant.  It knows four, and the Wyze Hub
+# goes on saying "disarmed" during an exit delay; see protocol.md §7.1.
+_KEYPAD_STATE_BYTES: dict[str, int] = {
+    "disarmed": 0x01,
+    "arming": 0x01,
+    "disarming": 0x01,
+    "armed_home": 0x02,
+    "armed_night": 0x02,
+    "armed_away": 0x03,
+    "armed_vacation": 0x03,
+    "armed_custom_bypass": 0x03,
+    "pending": 0x04,
+    "triggered": 0x04,
+}
 
 
 class RemoteTransport(dongle_protocol.Transport):
@@ -186,7 +206,9 @@ class RemoteTransport(dongle_protocol.Transport):
         if self._replay:
             return self._replay.popleft()
         try:
-            msg = self._ws.recv()
+            msg = self._ws.recv(timeout=1)
+        except TimeoutError:
+            return b""
         except Exception:
             self.closed.set()
             raise
@@ -800,13 +822,7 @@ class DongleWorker:
         """Handle an inbound command from HA / Alarmo on a keypad command topic.
 
         Reflects the commanded state back onto the keypad's state topic and
-        sends CMD_SEND_KEYPAD_EVENT to update the keypad's display/LEDs.
-
-        HA payload → dongle state byte mapping (AK5nowman/WyzeSense + PR #63):
-          disarmed    → 0x01
-          armed_home  → 0x02
-          armed_away  → 0x03
-          triggered   → 0x04
+        tells the keypad.
         """
         mac = self._mac_from_topic(msg.topic, "/set")
         if mac is None:
@@ -820,13 +836,7 @@ class DongleWorker:
             {"alarm_mode": payload_str},
         )
 
-        _HA_MODE_TO_STATE_BYTE: dict[str, int] = {
-            "disarmed": 0x01,
-            "armed_home": 0x02,
-            "armed_away": 0x03,
-            "triggered": 0x04,
-        }
-        state_byte = _HA_MODE_TO_STATE_BYTE.get(payload_str)
+        state_byte = _KEYPAD_STATE_BYTES.get(payload_str)
         if state_byte is not None and self._dongle is not None:
             try:
                 self._dongle.send_keypad_status(mac, state_byte)
@@ -1034,8 +1044,8 @@ class DongleWorker:
             if prev != event.probe_available and cfg["hass_discovery"]:
                 self._publish_sensor_discovery(event.mac)
 
-        # Update last_seen and flip online flag
-        registry.state[event.mac]["last_seen"] = event.timestamp
+        # Our clock, not the event's: the dongle's is wrong until its time is set.
+        registry.state[event.mac]["last_seen"] = time.time()
         if not registry.state[event.mac]["online"]:
             registry.state[event.mac]["online"] = True
             _name = registry.sensors.get(event.mac, {}).get("name", "")
@@ -1081,7 +1091,7 @@ class DongleWorker:
                 configured_pins = [configured_pins]
 
             # If PIN capture is armed, absorb this PIN into the config
-            if self._keypad_pin_capture.pop(event.mac, False):
+            if event.pin and self._keypad_pin_capture.pop(event.mac, False):
                 added = registry.add_pin(event.mac, event.pin)
                 if added:
                     self._logger.info(f"Keypad {event.mac}: PIN captured and added")
@@ -1695,7 +1705,8 @@ class Bridge:
 
         def _on_disconnect(client, userdata, flags, reason_code, properties):
             client.connected_flag = False
-            self._logger.info(f"Disconnected from MQTT broker (reason: {reason_code})")
+            level = logging.WARNING if reason_code.is_failure else logging.INFO
+            self._logger.log(level, f"Disconnected from MQTT broker (reason: {reason_code})")
 
         def _on_message(client, userdata, msg):
             self._logger.warning(f"Unhandled MQTT message on {msg.topic!r}: {msg.payload!r}")
@@ -2033,11 +2044,22 @@ class Bridge:
         with self._workers_lock:
             remote_workers = [w for w in self._workers if w._remote_id == remote_id]
 
+        # First, so that the remote can't connect again while its workers are stopped below
+        token_file = pathlib.Path(_cfg_mod.CONFIG_DIR) / "remotes" / remote_id / "token"
+        try:
+            if token_file.exists():
+                token_file.unlink()
+                self._logger.info(f"Deleted token for remote {remote_id}")
+        except OSError as exc:
+            self._logger.warning(f"Could not delete token for remote {remote_id}: {exc}")
+
         if not remote_workers:
             self._logger.warning(f"Remove remote: no active workers found for {remote_id}")
         else:
             for worker in remote_workers:
                 dongle_mac = worker.dongle_mac
+                # Before clearing anything, since stopping publishes the offline status
+                worker.stop()
                 # Clear the sensors on this dongle; their settings stay in the registry (which every
                 # dongle shares) until orphan_retention_days, in case they come back
                 if self._registry and dongle_mac:
@@ -2048,8 +2070,6 @@ class Bridge:
                 # Clear the dongle
                 if dongle_mac:
                     self._gateway.clear_dongle(dongle_mac, wait=False)
-                # Stop the worker
-                worker.stop()
 
             with self._workers_lock:
                 self._workers = [w for w in self._workers if w._remote_id != remote_id]
@@ -2058,16 +2078,6 @@ class Bridge:
 
         # Clear the remote device topics regardless of whether workers were found
         self._gateway.clear_remote(remote_id, wait=False)
-
-        # Delete the token file so the remote cannot reconnect without re-pairing
-        remotes_path = pathlib.Path(_cfg_mod.CONFIG_DIR) / "remotes"
-        token_file = remotes_path / remote_id / "token"
-        try:
-            if token_file.exists():
-                token_file.unlink()
-                self._logger.info(f"Deleted token for remote {remote_id}")
-        except OSError as exc:
-            self._logger.warning(f"Could not delete token for remote {remote_id}: {exc}")
 
         self._publish_hub_counts()
         self._logger.info(f"Remote {remote_id} removed")
@@ -2175,6 +2185,15 @@ class Bridge:
             qos=QOS_NUMBER,
             retain=RETAIN_NUMBER,
         )
+        # remote_pairing: a hub stopped while pairing leaves "active" behind
+        self._gateway.publish(
+            f"{hub}/remote_pairing",
+            "active" if self._is_remote_pairing_active else "inactive",
+            is_json=False,
+            wait=False,
+            qos=QOS_STATUS,
+            retain=RETAIN_STATUS,
+        )
 
     def _on_mqtt_hub_dongle(self, client, userdata, msg) -> None:
         """Handle dongle config update from HA."""
@@ -2227,8 +2246,8 @@ class Bridge:
         except (ValueError, TypeError):
             self._logger.warning(f"Invalid remote pairing timeout value: {raw!r}")
             return
-        if value < 10:
-            self._logger.warning(f"Remote pairing timeout {value} below minimum 10 — ignoring")
+        if not 10 <= value <= 3600:
+            self._logger.warning(f"Remote pairing timeout {value} outside 10–3600 — ignoring")
             return
         cfg["hub_remote_pairing_seconds"] = value
         save_config(cfg, self._logger)
@@ -2413,7 +2432,9 @@ class Bridge:
 
         with self._workers_lock:
             workers_snapshot = list(self._workers)
-        active_macs: set[str] = {w.dongle_mac for w in workers_snapshot if w.dongle_mac}
+        # A lost local dongle counts as removed.  A remote's doesn't, since the remote has its own
+        # button and is often only restarting.
+        active_macs = {w.dongle_mac for w in workers_snapshot if w._remote_id or not w.failed}
 
         removed_macs = [mac for mac in sorted(known_macs) if mac not in active_macs]
         if not removed_macs:
@@ -2432,6 +2453,8 @@ class Bridge:
             # Clear dongle-level MQTT topics
             self._gateway.clear_dongle(mac, wait=False)
 
+        with self._workers_lock:
+            self._workers = [w for w in self._workers if w.dongle_mac not in removed_macs]
         self._publish_hub_counts()
         self._logger.info("Cleanup removed dongles complete")
 
@@ -2558,9 +2581,6 @@ class Bridge:
                             self._publish_remote_status(remote_id, "offline")
 
                 self._update_hub_health(workers)
-
-                if not self._gateway.is_connected:
-                    self._logger.warning("MQTT broker disconnected — awaiting reconnect")
 
                 for worker in workers:
                     if not worker.failed:

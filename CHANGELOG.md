@@ -2,9 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+### Fixed
+
+- **Keypad: buttons, PINs and motion are recognised.** ws2m read a keypad's messages at the wrong places, so none of them did anything. They're now read as the Wyze Hub's were captured. This hasn't been tried on a keypad yet: if you have one, please [tell us how it goes](https://github.com/raetha/wyzesense2mqtt/issues).
+- **Keypad: the alarm's state is sent to the keypad as the Wyze Hub does it,** also while arming, pending, or in night, vacation and custom modes. Each change also held up every other command for two seconds.
+- **The [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md) has automations that work with Alarmo.** Its Alarmo settings were the wrong way round. PINs written without quotes in `sensors.yaml` work too.
+- **Sensors no longer go offline right after a message** when the dongle's clock isn't set yet, or stay online for good when it's ahead.
+- **A dongle isn't lost any more when a reply arrives in two parts.**
+- **A pairing that fails partway ends pairing mode.** The dongle went on accepting any sensor put in pairing mode nearby.
+- **Cleanup removed dongles works for a dongle that was unplugged while ws2m runs.** It did nothing until a restart.
+- **Remote bridge: "Remove remote" leaves nothing behind on the MQTT broker.** The remote's dongles came back as offline messages, and its dongle and log level settings stayed.
+- **Remote bridge: a dongle that's plugged in again keeps its device path,** which a container needs to find it. A remote without a dongle says so in one line.
+- Remote pairing no longer shows as active after a restart of the hub during pairing.
+- **`mqtt_tool` stops when it can't read `sensors.yaml`** instead of clearing every sensor and emptying the file, and says so when the broker refuses it or can't be reached. `dongle_tool raw` says so when a packet isn't valid.
+- The log no longer repeats every 5 seconds that the broker is away.
+
+### Security
+
+- **Keypad PINs and remotes' tokens stay out of the log.** At log level DEBUG, which bug reports ask for, it had the digits of each PIN entered on a keypad, and most (not all) of each remote's token.
+- **`config.yaml` keeps the permissions you gave it.** A setting changed from Home Assistant made it readable for everyone again, with the MQTT password in it.
+
+### Internal
+
+- `sync-dev` no longer overwrites something pushed to `dev` at the same moment.
+- `tools/fuzz_keypad.py` is gone: it searched for the message the keypad guide now describes.
+- Tests with keypad messages captured from a Wyze Hub, and end to end for the keypad, a failed pairing, a lost dongle's clean-up and a dongle with a wrong clock.
 
 ## [4.1.0] - 2026-12-22
 

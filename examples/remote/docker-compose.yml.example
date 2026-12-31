@@ -1,5 +1,5 @@
 # ws2m remote — docker-compose example
-# Run this on a remote  machine that physically holds a WyzeSense USB dongle.
+# Run this on a remote machine that physically holds a WyzeSense USB dongle.
 # Copy this file to docker-compose.yml and edit to suit your environment.
 # Then copy .env.example to .env and fill in the required values.
 
@@ -26,7 +26,7 @@ services:
 
       # ── Optional — adjustable from Home Assistant ────────────────────────────
       # These settings can be changed live from the remote device page in HA and
-      # are saved to config.yaml automatically. If set here, the env value takes
+      # are saved in the data directory automatically. If set here, the env value takes
       # precedence over any value saved by HA — changes made in HA will appear
       # to have no effect until the env var is removed or updated. Only set
       # these here if you need to pin them and do not want HA to control them.
