@@ -13,7 +13,7 @@ import threading
 import time
 from unittest.mock import MagicMock
 
-from conftest import make_alarm_payload
+from conftest import make_alarm_payload, make_keypad_payload
 
 SYNC, ASYNC = 0x43, 0x53
 
@@ -29,6 +29,8 @@ class SimulatedDongle:
         self.sensors = list(sensors)
         self.path = f"/sim/{mac}"  # where the hub finds it; change it to plug it in elsewhere
         self.plugged = True
+        self.scanning = False
+        self.keypad_replies: list[bytes] = []
         self.scan_result: tuple[str, int] | None = None  # (mac, type) to pair when a scan starts
         self._host, self._device = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         threading.Thread(target=self._run, daemon=True).start()
@@ -38,7 +40,11 @@ class SimulatedDongle:
         return os.dup(self._host.fileno())
 
     def alarm(self, mac: str, **fields) -> None:
-        self.send(ASYNC, 0x19, make_alarm_payload(mac, timestamp_ms=int(time.time() * 1000), **fields))
+        fields.setdefault("timestamp_ms", int(time.time() * 1000))
+        self.send(ASYNC, 0x19, make_alarm_payload(mac, **fields))
+
+    def keypad(self, mac: str, **fields) -> None:
+        self.send(ASYNC, 0x55, make_keypad_payload(mac, **fields))
 
     def send(self, cmd_type: int, cmd_id: int, payload: bytes = b"") -> None:
         packet = _packet(cmd_type, cmd_id, payload)
@@ -71,7 +77,10 @@ class SimulatedDongle:
             if mac in self.sensors:
                 self.sensors.remove(mac)
             self.send(ASYNC, 0x26, payload + b"\xff")
+        elif cmd_id == 0x53:
+            self.keypad_replies.append(payload)  # the real one doesn't answer either
         elif cmd_id == 0x1C:
+            self.scanning = payload == b"\x01"
             self.send(ASYNC, 0x1D)
             if payload == b"\x01" and self.scan_result:
                 mac, sensor_type = self.scan_result

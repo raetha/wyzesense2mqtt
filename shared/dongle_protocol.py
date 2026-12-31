@@ -120,6 +120,35 @@ def bytes_to_hex(data: bytes | None) -> str:
     return "<None>"
 
 
+class _LogHex:
+    """Hex text of wire bytes for a log line, with the digits of any keypad PIN masked.
+
+    Formatting happens only when the line is written, since most installs never log at DEBUG.
+    """
+
+    def __init__(self, data: bytes | None):
+        self._data = data
+
+    def __str__(self) -> str:
+        if not self._data:
+            return bytes_to_hex(self._data)
+        out = [f"{b:02x}" for b in self._data]
+        start = self._data.find(_KEYPAD_FRAME_START)
+        while start != -1:
+            payload = start + 5
+            for i in _keypad_pin_range(self._data[payload:]):
+                out[payload + i] = "**"
+            start = self._data.find(_KEYPAD_FRAME_START, start + 1)
+        return ",".join(out)
+
+
+def _keypad_pin_range(payload: bytes) -> range:
+    """Return where the PIN digits are in an alarm2 *payload*; empty if it carries no PIN."""
+    if len(payload) < 15 or payload[9] != SENSOR_TYPE_KEYPAD or payload[14] != _KEYPAD_EVENT_PIN_CONFIRM:
+        return range(0)
+    return range(15, min(9 + payload[10], len(payload)))
+
+
 def _checksum(data: bytes) -> int:
     return sum(data) & 0xFFFF
 
@@ -130,6 +159,13 @@ def _checksum(data: bytes) -> int:
 
 _TYPE_SYNC = 0x43
 _TYPE_ASYNC = 0x53
+
+# First bytes of every packet from the dongle that can carry a keypad event
+_KEYPAD_FRAME_START = b"\x55\xaa\x53"
+
+# The dongle's clock starts near zero until the host answers its time request
+_EARLIEST_PLAUSIBLE_TIME = 1_577_836_800  # 2020-01-01
+_MAX_CLOCK_AHEAD_S = 300
 
 
 def _make_cmd(cmd_type: int, cmd_id: int) -> int:
@@ -173,15 +209,14 @@ _EVENT_ALARM = 0xA2
 _EVENT_CLIMATE = 0xE8
 _EVENT_LEAK = 0xEA
 
-# Keypad sub-event type bytes (inside the NOTIFY_SENSOR_ALARM2 HMS payload)
+# Keypad sub-event type bytes (inside the NOTIFY_SENSOR_ALARM2 payload)
 _KEYPAD_EVENT_MODE = 0x02  # arm/disarm state change
 _KEYPAD_EVENT_MOTION = 0x0A  # PIR motion
 _KEYPAD_EVENT_PIN_START = 0x06  # user started entering a PIN
 _KEYPAD_EVENT_PIN_CONFIRM = 0x08  # user finished entering a PIN (digits follow)
 _KEYPAD_EVENT_ALARM = 0x0C  # unknown alarm event (TBD — see protocol.md)
 
-# Keypad mode state values — raw byte from event_data[6].
-# Cross-referenced from PR #63 (drinfernoo) and AK5nowman/WyzeSense; see protocol.md.
+# Which button was pressed, as the alarm state it asks for; see protocol.md §6.2.
 _KEYPAD_MODE_STATES: dict[int, str] = {
     0x00: "unknown",  # inactive/transient
     0x01: "disarmed",
@@ -189,6 +224,12 @@ _KEYPAD_MODE_STATES: dict[int, str] = {
     0x03: "armed_away",
     0x04: "triggered",
 }
+
+# Bytes of the status reply to a keypad (CMD_SEND_KEYPAD_EVENT)
+_KEYPAD_REPLY_MARKER = 0xE9
+_KEYPAD_REPLY_STATUS = 0x03
+_KEYPAD_PHASE_ENTRY = 0x01  # entry delay, or the alarm sounding
+_KEYPAD_PHASE_STEADY = 0x04
 
 
 # ---------------------------------------------------------------------------
@@ -221,13 +262,7 @@ class Packet:
     CMD_GET_SENSOR_COUNT = _make_cmd(_TYPE_ASYNC, 0x2E)
     CMD_GET_SENSOR_LIST = _make_cmd(_TYPE_ASYNC, 0x30)
     CMD_PLAY_CHIME = _make_cmd(_TYPE_ASYNC, 0x70)
-    # Send the current alarm state to the keypad (drives its display/LEDs).
-    # cmd_type=0x53 (ASYNC), cmd_id=0x53.  Payload layout confirmed from
-    # AK5nowman/WyzeSense C# (KeyPadEventPacket): [0xAA][0x55][0x53][0x0F][0x53]
-    # [0x00]*8 [state_byte] [0x00][cs_hi][cs_lo].  State byte values:
-    #   0x01=disarmed, 0x02=armed_home, 0x03=armed_away, 0x04=triggered
-    # NOTE: the outer framing is handled by Packet.send(); only the inner
-    # payload bytes (after cmd_id) are stored here.
+    # Answers a keypad; the dongle sends no reply.  See protocol.md §7.1.
     CMD_SEND_KEYPAD_EVENT = _make_cmd(_TYPE_ASYNC, 0x53)
 
     NOTIFY_SENSOR_ALARM = _make_cmd(_TYPE_ASYNC, 0x19)
@@ -247,6 +282,8 @@ class Packet:
     def __str__(self) -> str:
         if self._cmd == self.ASYNC_ACK:
             return f"Packet: Cmd={self._cmd:04X}, Payload=ACK({self._payload:04X})"
+        if self._cmd == self.NOTIFY_SENSOR_ALARM2 and _keypad_pin_range(self._payload):
+            return f"Packet: Cmd={self._cmd:04X}, Payload=<keypad PIN, hidden>"
         return f"Packet: Cmd={self._cmd:04X}, Payload={bytes_to_hex(self._payload)}"
 
     @property
@@ -291,30 +328,31 @@ class Packet:
         assert isinstance(data, bytes)
 
         if len(data) < 5:
-            _logger.error("Packet too short (%d bytes): %s", len(data), bytes_to_hex(data))
+            _logger.debug("Waiting for the rest of a packet (%d bytes): %s", len(data), _LogHex(data))
             raise EOFError
 
         magic, cmd_type, b2, cmd_id = struct.unpack_from(">HBBB", data)
         if magic not in (0x55AA, 0xAA55):
-            _logger.error("Invalid packet magic %04X: %s", magic, bytes_to_hex(data))
+            _logger.error("Invalid packet magic %04X: %s", magic, _LogHex(data))
             return None
 
         cmd = _make_cmd(cmd_type, cmd_id)
         if cmd == cls.ASYNC_ACK:
-            assert len(data) >= 7
+            if len(data) < 7:
+                raise EOFError
             data = data[:7]
             payload = _make_cmd(cmd_type, b2)
         elif len(data) >= b2 + 4:
             data = data[: b2 + 4]
             payload = data[5:-2]
         else:
-            _logger.error("Short packet (expected %d, got %d): %s", b2 + 4, len(data), bytes_to_hex(data))
+            _logger.debug("Waiting for the rest of a packet (%d of %d bytes): %s", len(data), b2 + 4, _LogHex(data))
             raise EOFError
 
         cs_remote = (data[-2] << 8) | data[-1]
         cs_local = _checksum(data[:-2])
         if cs_remote != cs_local:
-            _logger.error("Checksum mismatch (remote=%04X, local=%04X): %s", cs_remote, cs_local, bytes_to_hex(data))
+            _logger.error("Checksum mismatch (remote=%04X, local=%04X): %s", cs_remote, cs_local, _LogHex(data))
             return None
 
         return cls(cmd, payload)
@@ -401,22 +439,17 @@ class Packet:
 
     @classmethod
     def send_keypad_status(cls, mac: str, state_byte: int) -> "Packet":
-        """Build a packet that pushes the current alarm state to the keypad display.
+        """Build the packet that tells a keypad the current alarm state.
 
-        Payload layout confirmed from AK5nowman/WyzeSense C# (KeyPadEventPacket).
-        State byte raw values (confirmed by both the PR and AK5nowman):
-          0x01 = disarmed
-          0x02 = armed_home
-          0x03 = armed_away
-          0x04 = triggered/alarm
-        (Raw byte 0x00 = Inactive/transient; not sent as a status update.)
+        *state_byte* is 0x01 disarmed, 0x02 armed home, 0x03 armed away, 0x04 entry delay or
+        triggered.  The bytes are those the Wyze Hub sends in reply to a button; see
+        protocol.md §7.1.
         """
         assert isinstance(mac, str) and len(mac) == 8
         assert isinstance(state_byte, int) and 0x00 <= state_byte <= 0xFF
-        # The C# KeyPadEventPacket encodes these fixed bytes followed by
-        # 8 zero bytes, the state, and a trailing zero.
-        inner = bytes([0xAA, 0x55, 0x53, 0x0F, 0x53]) + b"\x00" * 8 + bytes([state_byte, 0x00])
-        return cls(cls.CMD_SEND_KEYPAD_EVENT, inner)
+        phase = _KEYPAD_PHASE_ENTRY if state_byte == 0x04 else _KEYPAD_PHASE_STEADY
+        status = bytes([_KEYPAD_REPLY_STATUS, state_byte, phase, 0x00])
+        return cls(cls.CMD_SEND_KEYPAD_EVENT, mac.encode("ascii") + bytes([_KEYPAD_REPLY_MARKER, len(status)]) + status)
 
     @classmethod
     def sync_time_ack(cls) -> "Packet":
@@ -466,7 +499,8 @@ class SensorEvent:
         self.timestamp = timestamp
 
     def __str__(self) -> str:
-        return ",".join(f"{k}={v}" for k, v in self.__dict__.items())
+        # A PIN must not reach a log, since people post DEBUG logs in bug reports.
+        return ",".join(f"{k}={'****' if k == 'pin' else v}" for k, v in self.__dict__.items())
 
     # ------------------------------------------------------------------
     # Packet parsers
@@ -553,26 +587,16 @@ class SensorEvent:
 
     @classmethod
     def _parse_keypad(cls, mac: str, event: int, sensor_type: int, timestamp: float, data: bytes) -> "SensorEvent":
-        """Parse an HMS keypad packet payload.
-
-        Packet layout (data bytes after the 10-byte header stripped by from_packet_v2):
-          [0]      total payload length (including this byte)
-          [1..4]   unknown / padding
-          [5]      keypad sub-event type
-          [6]      state or mode value (sub-event dependent)
-          [7]      raw battery level (0–155 scale; different source from AON_BATMON)
-          [8]      signal strength (positive RSSI; negated by __init__)
-          [9..]    PIN digits (only present for _KEYPAD_EVENT_PIN_CONFIRM,
-                   count = data[0] - 6, ASCII digit bytes)
-        """
-        if len(data) < 9:
-            _logger.warning("Short keypad HMS payload (%d bytes): %s", len(data), bytes_to_hex(data))
+        """Parse a keypad event; protocol.md §6.2 has the layout, with captured packets."""
+        end = data[0] if data else 0  # offset of the sequence byte; the signal byte follows it
+        if end < 6 or len(data) < end + 2:
+            _logger.warning("Short keypad packet: %s", bytes_to_hex(data))
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
 
-        sub_event = data[5]
-        state_byte = data[6]
-        battery_raw = data[7]
-        signal_strength = data[8]
+        battery_raw = data[2]
+        sub_event = data[4]
+        state_byte = data[5]
+        signal_strength = data[end + 1]
 
         if sub_event == _KEYPAD_EVENT_MODE:
             mode = _KEYPAD_MODE_STATES.get(state_byte, f"unknown:{state_byte:02X}")
@@ -609,14 +633,7 @@ class SensorEvent:
             )
 
         if sub_event == _KEYPAD_EVENT_PIN_CONFIRM:
-            # PIN digits follow at data[9..], count = data[0] - 6
-            pin_len = max(0, data[0] - 6)
-            pin_bytes = data[9 : 9 + pin_len]
-            try:
-                pin = pin_bytes.decode("ascii")
-            except UnicodeDecodeError:
-                _logger.warning("Non-ASCII PIN digits in keypad packet: %s", bytes_to_hex(pin_bytes))
-                pin = ""
+            pin = "".join(str(digit) for digit in data[5 : end - 1])
             return cls(
                 "keypad_pin_confirm",
                 mac,
@@ -658,6 +675,9 @@ class SensorEvent:
         timestamp, event, mac_bytes, sensor_type = struct.unpack_from(">QB8sB", data)
         data = data[18:]
         timestamp /= 1000.0
+        now = time.time()
+        if not _EARLIEST_PLAUSIBLE_TIME <= timestamp <= now + _MAX_CLOCK_AHEAD_S:
+            timestamp = now
         try:
             mac = mac_bytes.decode("ascii")
         except UnicodeDecodeError:
@@ -797,7 +817,7 @@ class Dongle:
             length = 0x3F
             _logger.warning("Truncating oversized HID packet")
         if length == 0 or len(data) < length + 1:
-            _logger.warning("Dropped a malformed HID report: %s", bytes_to_hex(data))
+            _logger.warning("Dropped a malformed HID report: %s", _LogHex(data))
             return b""
         return data[1 : 1 + length]
 
@@ -811,7 +831,7 @@ class Dongle:
     def _send_packet(self, pkt: Packet) -> None:
         _logger.debug("===> %s", pkt)
         data = pkt.to_bytes()
-        _logger.debug("Sending: %s", bytes_to_hex(data))
+        _logger.debug("Sending: %s", _LogHex(data))
         self._transport.write(data)
 
     def _handle_packet(self, pkt: Packet) -> None:
@@ -840,7 +860,7 @@ class Dongle:
                     continue
 
                 buf = buf[start:]
-                _logger.debug("Parsing: %s", bytes_to_hex(buf))
+                _logger.debug("Parsing: %s", _LogHex(buf))
                 try:
                     pkt = Packet.parse(buf)
                     if pkt is None:
@@ -852,7 +872,7 @@ class Dongle:
                     time.sleep(0.1)
                     continue
 
-                _logger.debug("Received: %s", bytes_to_hex(buf[: pkt.length]))
+                _logger.debug("Received: %s", _LogHex(buf[: pkt.length]))
                 buf = buf[pkt.length :]
                 self._handle_packet(pkt)
         except Exception as exc:
@@ -1043,8 +1063,12 @@ class Dongle:
                     _logger.debug("Sensor R1: %s", bytes_to_hex(r1))
             else:
                 _logger.debug("Sensor scan timed out — no sensor found in pairing mode")
-            self._do_simple_command(Packet.disable_scan())
         finally:
+            # Also after a failure, or the dongle would go on accepting any sensor put in pairing mode.
+            try:
+                self._do_simple_command(Packet.disable_scan())
+            except Exception as exc:
+                _logger.warning("Couldn't end the dongle's pairing mode: %s", exc or type(exc).__name__)
             self._set_handler(Packet.NOTIFY_SENSOR_SCAN, old_handler)
 
         if ctx.result:
@@ -1097,23 +1121,8 @@ class Dongle:
         self._do_simple_command(Packet.play_chime(mac, ring_id, repeat_count, volume))
 
     def send_keypad_status(self, mac: str, state_byte: int) -> None:
-        """Push the current alarm state to the keypad display/LEDs.
-
-        This sends CMD_SEND_KEYPAD_EVENT (0x53/0x53) to the dongle, which
-        relays it to the paired keypad over RF.  The keypad updates its
-        display and indicator LEDs to reflect the new state.
-
-        State byte values (confirmed by PR + AK5nowman/WyzeSense):
-          0x01 = disarmed
-          0x02 = armed_home
-          0x03 = armed_away
-          0x04 = triggered/alarm
-
-        Note: This command's full effect on the keypad (sounds, LED colours)
-        has not been confirmed with physical hardware.  Feedback welcome —
-        see docs/protocol.md.
-        """
-        self._do_simple_command(Packet.send_keypad_status(mac, state_byte))
+        """Tell a keypad the current alarm state; see Packet.send_keypad_status."""
+        self._send_packet(Packet.send_keypad_status(mac, state_byte))
 
     def send_raw(self, data: bytes) -> None:
         """Send a raw packet (for diagnostics / testing)."""

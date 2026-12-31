@@ -90,9 +90,7 @@ To use WyzeSense USB dongles on a separate machine from the hub, run the `ws2m-r
 
 ### Home Assistant App
 
-WyzeSense2MQTT is available as a Home Assistant App for HAOS and Supervised
-installs via a dedicated app repository. The app auto-discovers the Mosquitto
-broker app so no MQTT configuration is needed in most cases.
+WyzeSense2MQTT is available as a Home Assistant App for HAOS and Supervised installs via a dedicated app repository. The app auto-discovers the Mosquitto broker app so no MQTT configuration is needed in most cases.
 
 [![Add to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fraetha%2Fhome-assistant-apps)
 
@@ -112,11 +110,11 @@ The app's **Documentation** tab covers every option and what to check if somethi
 
 ### Image tags and security updates
 
-`latest` (the default) and `4.1` always point to a tested image with recent security fixes: each month the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. `4.1.0` stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0.1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back. The Home Assistant app offers each rebuild as an update.
+`latest` (the default) and the release's first two numbers, such as `4.1`, always point to a tested image with recent security fixes: each month the latest release is rebuilt with current system packages, and the tags move once it has passed the tests. Update with `docker compose pull && docker compose up -d`. A full version, such as `4.1.0`, stays exactly as released, and each rebuild also has a tag that never moves, such as `4.1.0.1`: set `IMAGE_TAG` in `.env` to one of those to stay on it or to go back. The Home Assistant app offers each rebuild as an update.
 
 ### Test builds
 
-Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.0.4-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
+Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.1.1-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
 
 ### Linux Systemd
 
@@ -145,7 +143,7 @@ hub_remote_pairing_seconds: 60    # how long pairing mode stays active (default 
 hub_ws_mdns: true                 # advertise via mDNS for auto-discovery (default true)
 ```
 
-These settings can also be toggled live from the hub device page in Home Assistant. The hub device page also has a **Restart** button that performs a clean shutdown — publishing all devices offline, saving state, and disconnecting MQTT — before exiting so Docker or systemd restarts the process automatically.
+These settings are also on the hub device page in Home Assistant. A new port applies after a restart, the others right away. The hub device page also has a **Restart** button that performs a clean shutdown — publishing all devices offline, saving state, and disconnecting MQTT — before exiting so Docker or systemd restarts the process automatically.
 
 ### Adopting a remote
 
@@ -169,16 +167,18 @@ These settings can also be toggled live from the hub device page in Home Assista
 Each adopted remote appears in HA as a **WyzeSense Remote `<UUID>`** device linked to the hub. The device shows as **available** (online) when the ws2m-remote service is connected to the hub, and **unavailable** (offline) when the WebSocket connection drops — this is the remote's connectivity indicator, mirroring how the hub device's availability tracks its MQTT connection. The remote device includes:
 - **Health** — `healthy` / `degraded`, aggregated across the remote's dongles: degraded while any relayed dongle is lost, healthy once all have recovered.
 - **Connected dongles** — count of WyzeSense dongles currently being relayed by this remote.
+- **Dongle** — which dongles the remote uses, like `WS2M_DONGLE` above; applies after a restart of the remote.
+- **Log level** — how much the remote logs; applies right away.
 - **Restart** — performs a clean shutdown of the remote process (closes the HID connection, closes the WebSocket) and exits so Docker or systemd restarts it automatically. Use this to pick up config changes or recover from a degraded state without touching the machine the remote runs on.
 - **Remove remote** — button that clears all MQTT topics for this remote and its entire dongle and sensor chain, and deletes the remote's token so it cannot reconnect without re-pairing. Use this after permanently decommissioning a remote so HA removes all related devices cleanly.
 - **Cleanup disconnected dongles** — button that clears MQTT topics and data for dongles relayed by this remote that have failed or disconnected, leaving healthy dongles untouched. Use this when a remote's dongle was physically removed but the remote itself is still running.
 
-Each dongle relayed by a remote appears as its own **WyzeSense Dongle `<MAC>`** device in HA — the same device type as locally-attached dongles — with the same set of entities: **Connectivity**, **Scan for sensor**, and **Remove sensor**.
+Each dongle relayed by a remote appears as its own **WyzeSense Dongle `<MAC>`** device in HA — the same device type as locally-attached dongles — with the same entities: **Connectivity** and **Scan for sensor**.
 
 Health is strictly scoped: the hub's health entity and container healthcheck reflect only the hub process and its local dongles, and a remote's health reflects only its own dongles. A remote going offline never shows the hub as unhealthy — the remote's device availability and health entities carry that state.
 
 ## Configuration Files
-The gateway uses three config files located in the config directory. Examples of each are below and in the repository.
+The gateway keeps its files in its data directory (`/app/data` in Docker, `WS2M_DATA_DIR` elsewhere). Two are yours to edit, and shown below: `config.yaml` and `sensors.yaml`. The others, such as `state.yaml`, are ws2m's own.
 
 ### config.yaml
 This is the main configuration file. Aside from MQTT host, username, and password, the defaults should work for most people. A working configuration will be created automatically if ENV values are available for at least `mqtt_host`. So it does not need to be created in advance. An environment variable left empty counts as not set (except `WS2M_DONGLE`, where it means no local dongle). Use `log_level` to control verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`); default is `INFO`. Logs go to stdout and are captured by `docker logs` or `journalctl` automatically.
@@ -194,6 +194,7 @@ self_topic_root: ws2m
 hass_topic_root: homeassistant
 hass_discovery: true
 dongle: auto
+orphan_retention_days: 7
 hub_ws_enabled: false
 hub_ws_port: 8765
 hub_remote_pairing_seconds: 60
@@ -229,7 +230,7 @@ Many sensor settings can also be adjusted live from the Home Assistant device pa
 
 Sensors added via the `scan` MQTT command will populate this file automatically with the correct `sensor_type` and `sw_version`. Sensors that were previously paired and auto-discovered will default to `class: opening` and will not have `sw_version` set. For v1 devices `sw_version` is typically `19`; for v2 devices it is typically `23`.
 
-The **Keypad v2** supports an optional `pins` list for PIN validation. If omitted, all PIN entries are treated as valid. See [docs/keypad.md](docs/keypad.md) for full details.
+The **Keypad v2** supports an optional `pins` list for PIN validation. If omitted, every PIN counts as valid. See [docs/keypad.md](docs/keypad.md) for full details.
 
 The **Chime** supports optional `ring_id` (0–255, default 0), `volume` (1–9, default 5), and `repeat_count` (1–9, default 1) keys. These can also be adjusted live from the HA device page — changes are written back to this file automatically.
 
@@ -282,7 +283,7 @@ At this time only a single sensor can be properly paired at once. Please repeat 
 
 With multi-dongle support, scan is scoped to a specific dongle. If you only have one dongle the MAC is shown in the startup log.
 
-1. Publish a blank message (payload `scan`) to the MQTT topic `<self_topic_root>/dongle/<dongle_mac>/scan` (e.g. `ws2m/dongle/AABBCCDD/scan`). This can be done via Home Assistant or any MQTT client. With HA discovery enabled, a **Scan for sensor** button appears on each dongle's device page.
+1. Publish any message, such as `scan`, to the MQTT topic `<self_topic_root>/dongle/<dongle_mac>/scan` (e.g. `ws2m/dongle/AABBCCDD/scan`). This can be done via Home Assistant or any MQTT client. With HA discovery enabled, a **Scan for sensor** button appears on each dongle's device page.
 2. Use the pin tool that came with your Wyze Sense sensors to press the reset switch on the side of the sensor. Hold until the red LED blinks.
 
 ### Removing a Sensor
@@ -293,12 +294,12 @@ Remove is also dongle-scoped — the sensor can only be removed from the dongle 
 ### Reload Sensors
 If you have modified a `sensors.yaml` while the gateway is running, you can trigger a reload of all dongles without restarting the service or Docker container.
 
-1. Publish a blank message (payload `reload`) to `<self_topic_root>/hub/<uuid>/reload`. With HA discovery enabled, a **Reload config** button appears on the WyzeSense2MQTT device page in HA.
+1. Publish any message, such as `reload`, to `<self_topic_root>/hub/<uuid>/reload`. With HA discovery enabled, a **Reload config** button appears on the WyzeSense2MQTT device page in HA.
 
 ### Removing a Dongle
-If a dongle is permanently removed (replaced, retired, or lost), ws2m retains its data directory and HA entities until you explicitly clean them up. A simple restart or USB glitch will not trigger cleanup — the data is preserved for recovery.
+If a dongle is permanently removed (replaced, retired, or lost), its sensors' settings and HA entities stay for `orphan_retention_days`, or until you clean them up yourself. A restart or USB glitch doesn't remove anything.
 
-**From Home Assistant:** A **Cleanup removed dongles** button appears on the WyzeSense2MQTT hub device page (under the **Configuration** entity category, not the default dashboard view). Pressing it compares the dongles recorded in the sensor registry against the currently-connected dongles. Any dongle no longer connected has its retained MQTT discovery and status topics cleared and its sensors removed from the registry. A companion **Cleanup orphaned sensors** button removes individual sensors that are no longer paired to any connected dongle. The **Paired sensors** and **Configured sensors** diagnostic entities on the hub device show when a gap exists worth cleaning up. All operations are idempotent — if nothing is stale they do nothing.
+**From Home Assistant:** A **Cleanup removed dongles** button appears on the WyzeSense2MQTT hub device page (under the **Configuration** entity category, not the default dashboard view). Pressing it compares the dongles recorded in the sensor registry against the currently-connected dongles. Any dongle that isn't connected to the hub itself any more has its retained MQTT discovery and status topics cleared and its sensors removed from the registry. A remote's dongles have a **Cleanup disconnected dongles** button of their own on the remote's device page. A companion **Cleanup orphaned sensors** button removes individual sensors that are no longer paired to any connected dongle. The **Paired sensors** and **Configured sensors** diagnostic entities on the hub device show when a gap exists worth cleaning up. All operations are idempotent — if nothing is stale they do nothing.
 
 Cleanup also happens automatically in stages: an hourly sweep marks any sensor no longer paired to a connected dongle as orphaned. Nothing visible changes — its entities remain in HA showing unavailable, and its configuration is untouched, so a rebooting remote or a temporary outage costs nothing; if the sensor comes back, the marker clears and discovery is republished automatically. Only after a sensor has been continuously orphaned for `orphan_retention_days` (default 7) are its retained MQTT topics cleared and its registry entries removed. If a sensor is re-paired to a different dongle while both are connected, the stale pairing is also removed from the old dongle's NVRAM automatically, so the paired-sensor count stays honest.
 
@@ -319,7 +320,7 @@ Home Assistant simply needs to be configured with the MQTT broker that the gatew
 
 These can also be set directly in `sensors.yaml` and applied via [Reload](#reload-sensors).
 
-The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` binary sensor, and PIN management entities (`PIN count` sensor, `Arm PIN capture` button, `Clear all PINs` button). To add a PIN: press **Arm PIN capture** in HA, then enter the PIN on the physical keypad — ws2m captures it and adds it to the configured list automatically. See [docs/keypad.md](docs/keypad.md) for full setup instructions including entry/exit delay handling.
+The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` binary sensor, and PIN management entities (`PIN count` sensor, `Arm PIN capture` button, `Clear all PINs` button). To add a PIN: press **Arm PIN capture** in HA, then enter the PIN on the physical keypad — ws2m captures it and adds it to the configured list automatically. See [docs/keypad.md](docs/keypad.md) for how to connect it to your alarm.
 
 The **Wyze Video Doorbell V1 Chime** (WCHIME1) creates a `button` entity to trigger playback and `number` entities for ring tone, volume, and repeat count. These settings are adjustable directly from the HA device page and are persisted to `sensors.yaml` automatically. It's a mains-powered accessory, so — unlike other sensor types — it does not get `battery`/`battery_voltage` diagnostic entities; it still gets signal strength and chip temperature.
 

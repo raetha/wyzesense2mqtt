@@ -127,8 +127,9 @@ Two-phase: Get Count (`0x532E`) → Get List (`0x5330` with count as payload) �
 Used for V1 contact, motion, and climate sensors. 18-byte common header followed by event data.
 
 ```
-[0..7]   Timestamp — big-endian u64 millisecond epoch; divide by 1000 for seconds
-[8]      Event type — 0xA1=Heartbeat, 0xA2=Alarm, 0xE8=Climate
+[0..7]   Timestamp — big-endian u64 millisecond epoch by the dongle's clock, which starts at 1970 until
+         the host answers its time request (0x5332)
+[8]      Event type — 0xA1=Heartbeat, 0xA2=Alarm, 0xAB=Alarm data, 0xE8=Climate
 [9..16]  Sensor MAC — 8-byte ASCII
 [17]     Sensor type — see sensor type table below
 [18..]   Event data — structure varies by event type
@@ -161,7 +162,9 @@ Used for V1 contact, motion, and climate sensors. 18-byte common header followed
 
 **State is at offset 4,** not offset 2 as some other descriptions of the protocol have it.
 
-**Heartbeat (`0xA1`):** State field is not semantically used; die_temp, battery, sequence, and RSSI are valid.
+**Heartbeat (`0xA1`):** ws2m ignores the state. According to HclX/wyzesense2mqtt-rs, it's the current state for contact sensors, whether a probe is plugged in for leak sensors, and of no use for motion sensors, which mostly send `0x00` even while active.
+
+**Alarm data (`0xAB`):** seen from V1 motion sensors only: an unknown byte, then how many alarms there were in each of the last 12 intervals, then the signal strength. ws2m ignores it.
 
 ### 5.3 Climate Event Data (`0xE8`) — 10 bytes, format `>bBBBBBBBBB`
 
@@ -189,7 +192,7 @@ Temperature decoding: `temp = temp_hi + (temp_lo / 100.0)`, in °F from the clim
 Used for leak, climate V2 events, and keypad. 10-byte header (no timestamp field — use system time):
 
 ```
-[0]     Event type — 0xEA=Leak, 0xE8=Climate, 0x00=Keypad
+[0]     Event type — 0xEA=Leak and keypad (told apart by the sensor type), 0xE8=Climate
 [1..8]  Sensor MAC — 8-byte ASCII
 [9]     Sensor type
 [10..]  Event data
@@ -211,33 +214,39 @@ Used for leak, climate V2 events, and keypad. 10-byte header (no timestamp field
 [10]    Signal strength — dongle-appended; dBm = -raw
 ```
 
-### 6.2 Keypad HMS Event Data
+### 6.2 Keypad Event Data
 
-Keypad events use sensor type `0x05` and have an internal sub-event structure:
+Sensor type `0x05`. The leak sensor's data has the same first bytes, so this may be the shape of every `0x5355` event. `len` is the first byte:
 
 ```
-[0]     Total payload length (including this byte)
-[1..4]  Unknown / padding
-[5]     Sub-event type — 0x02=Mode, 0x0A=Motion, 0x06=PIN start, 0x08=PIN confirm, 0x0C=Alarm(?)
-[6]     State value (sub-event dependent)
-[7]     Raw battery — 0–155 scale (different source from AON_BATMON; normalised to 0–100%)
-[8]     Signal strength — dongle-appended; dBm = -raw
-[9..]   PIN digits, ASCII (only present for sub-event 0x08; count = data[0] - 6)
+[0]       len — bytes from [1] up to, not including, the signal strength
+[1]       Constant per keypad (0x11, 0x13 and 0x17 seen); meaning unknown
+[2]       Battery — 0–155 scale of its own, not AON_BATMON; ws2m shows raw / 155 as a percentage
+[3]       0x00
+[4]       Sub-event — 0x02=Button, 0x06=PIN entry started, 0x08=PIN, 0x0A=Motion, 0x0C=Alarm(?)
+[5..]     Sub-event data
+[len-1]   Constant per keypad; meaning unknown
+[len]     Sequence, one more for each event
+[len+1]   Signal strength — dongle-appended; dBm = -raw
 ```
 
-**Keypad mode state values** (sub-event `0x02`, state byte at `[6]`):
+| Sub-event | Data | Published by ws2m as |
+|---|---|---|
+| `0x02` Button | `01`=Disarm, `02`=Home, `03`=Away, `04`=Panic (on the side), `00`=inactive; then `00` | `alarm_mode`: `disarmed`, `armed_home`, `armed_away`, `triggered`, `unknown` |
+| `0x06` PIN entry started | `FF` | not published |
+| `0x08` PIN | One byte per digit, each the digit's value (`01` for 1), so `len - 6` digits | `pin_valid` |
+| `0x0A` Motion | `01`=detected, `00`=cleared; then `00` | `motion` |
+| `0x0C` | Noted in AK5nowman's code as "Some sort of alarm event?" | `alarm_raw` |
 
-| Raw | HA alarm state  |
-|---|---|
-| `0x00` | `unknown` — inactive/transient |
-| `0x01` | `disarmed` |
-| `0x02` | `armed_home` |
-| `0x03` | `armed_away` |
-| `0x04` | `triggered` |
+Captured between a Wyze Hub and its keypads, from `len` on:
 
-Cross-referenced from PR #63 (drinfernoo) and AK5nowman/WyzeSense C# — both resolve to the same mapping.
+```
+08 17 87 00 02 01 00 8B 7A 13         Disarm pressed; battery 87 %, -19 dBm
+0A 17 89 00 08 01 02 03 04 8B 7C 14   PIN 1234
+08 11 92 00 0A 01 00 A1 2C 38         Motion
+```
 
-Sub-event `0x0C` is noted in AK5nowman's code as "Some sort of alarm event?" — exact semantics unknown.
+Sources: [HclX/wyzesense2mqtt-rs](https://github.com/HclX/wyzesense2mqtt-rs/blob/main/docs/protocol.md) (captures from the Hub's own serial line), [AK5nowman/WyzeSense](https://github.com/AK5nowman/WyzeSense), and PR #63 (drinfernoo), which was tried on a keypad.
 
 ---
 
@@ -249,18 +258,27 @@ Payload: 8-byte ASCII MAC + `[ring_id, repeat_count, volume]`
 - `repeat_count`: `0x01`–`0xFF` — number of repetitions
 - `volume`: `0x01` (quiet) – `0x09` (max); clamped by ws2m
 
-### 7.1 Keypad Feedback Command (`0x5353`)
+### 7.1 Keypad Reply (`0x5353`)
 
-Drives the keypad display and LEDs to reflect the current alarm system state. Payload layout confirmed from AK5nowman/WyzeSense C#:
+What the Wyze Hub sends a keypad, always in answer to one of its events. The dongle doesn't answer it. Payload:
 
 ```
-[0..4]  Fixed header: 0xAA 0x55 0x53 0x0F 0x53
-[5..12] 8 zero bytes (padding)
-[13]    State byte: 0x01=disarmed, 0x02=armed_home, 0x03=armed_away, 0x04=triggered
-[14]    0x00 (trailing)
+[0..7]  Keypad MAC — 8-byte ASCII
+[8]     0xE9
+[9]     n — number of bytes that follow
+[10..]  Data; the first byte is the sub-event being answered, plus one
 ```
 
-**Unverified with physical hardware:** whether this actually updates the display and/or triggers audio feedback is not confirmed. See `docs/keypad.md`.
+| Data | Answers |
+|---|---|
+| `03 <mode> <phase> <FF or 00>` | A button or a PIN. `FF` asks the keypad for a PIN |
+| `07 <mode>` | PIN entry started |
+| `09 00` | A PIN: it's wrong |
+| `0B <mode> <phase>` | Motion |
+
+`mode` is `01`=disarmed, `02`=home, `03`=away, `04`=entry delay or alarm. `phase` is `04`=steady, `02`=exit delay starting, `01`=entry delay or alarm. During an exit delay the Hub keeps reporting disarmed. Captured by HclX/wyzesense2mqtt-rs.
+
+ws2m only sends `03 <mode> <phase> 00`, when it's told the alarm's state; it doesn't answer the keypad's events yet. **Not tried on a keypad:** whether one takes a reply it didn't ask for.
 
 ---
 
@@ -304,7 +322,7 @@ Signal strength is dongle-appended — it is not transmitted over the air by the
 ## 9. Open Items
 
 - **Ring tone IDs**: `ring_id` values for the chime speaker are not fully documented. Known working values: `0x01`–`0x09` at minimum. Full range unknown.
-- **Keypad display feedback**: `CMD_SEND_KEYPAD_EVENT` packet structure is confirmed from C# source, but physical effect on the keypad display and speaker has not been verified with hardware.
+- **Keypad replies** (§7.1): what a keypad shows for them, and whether it takes one it didn't ask for, isn't known.
 - **Keypad sub-event `0x0C`**: described as "Some sort of alarm event?" in AK5nowman's code — exact trigger and semantics unknown.
 
 Contributions welcome — see `docs/contributing-hid-captures.md`.

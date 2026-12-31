@@ -385,6 +385,7 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
     the AON_BATMON byte in its heartbeat reflects the IC's supply rail, not
     a battery, so battery_voltage/battery are omitted for that sensor type.
     signal_strength and die_temp remain applicable regardless of power source.
+    The keypad reports a battery level on a scale of its own, and no chip temperature.
     """
     components = {
         "signal_strength": {
@@ -407,7 +408,9 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
             "enabled_by_default": False,
         },
     }
-    if sensor_type != "chime":
+    if sensor_type == "keypad":
+        del components["die_temp"]
+    if sensor_type not in ("chime", "keypad"):
         components["battery_voltage"] = {
             "platform": "sensor",
             "name": "Battery voltage",
@@ -417,6 +420,7 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
             "suggested_display_precision": 3,
             "entity_category": "diagnostic",
         }
+    if sensor_type != "chime":
         components["battery"] = {
             "platform": "sensor",
             "device_class": "battery",
@@ -433,7 +437,7 @@ def _build_sensor_action_components(sensor_mac: str, remove_topic: str) -> dict:
 
     Returns a fresh dict on every call.  The remove button publishes the
     sensor's MAC as the payload, which the dongle worker handles via its
-    ``ws2m/dongle_<mac>/remove`` subscription.
+    ``ws2m/dongle/<mac>/remove`` subscription.
     To add a new universal sensor action, add an entry here.
     """
     return {
@@ -1062,8 +1066,7 @@ def clear_remote_topics(
 ) -> None:
     """Clear all retained MQTT topics associated with a remote device.
 
-    Clears the remote's HA discovery topic, its status topic, health topic,
-    and connected_dongles count topic.  Call this after clearing the sensor
+    Clears the remote's HA discovery topic and its state topics.  Call this after clearing the sensor
     and dongle topics for all dongles served by this remote.
     """
     _publish(
@@ -1076,7 +1079,7 @@ def clear_remote_topics(
         retain=RETAIN_DISCOVERY,
     )
     root = cfg["self_topic_root"]
-    for subtopic in ("status", "health", "connected_dongles"):
+    for subtopic in ("status", "health", "connected_dongles", "dongle", "log_level"):
         _publish(
             client,
             logger,

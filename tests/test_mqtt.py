@@ -150,10 +150,16 @@ def test_diagnostic_components_chime_excludes_battery():
 def test_diagnostic_components_non_chime_includes_battery():
     from mqtt import _build_diagnostic_components
 
-    for sensor_type in ("motion", "motionv2", "switch", "switchv2", "leak", "climate", "keypad"):
+    for sensor_type in ("motion", "motionv2", "switch", "switchv2", "leak", "climate"):
         components = _build_diagnostic_components(sensor_type)
         assert "battery" in components, sensor_type
         assert "battery_voltage" in components, sensor_type
+
+
+def test_keypad_has_only_the_diagnostics_it_reports():
+    from mqtt import _build_diagnostic_components
+
+    assert set(_build_diagnostic_components("keypad")) == {"signal_strength", "battery"}
 
 
 def test_sensor_action_components_returns_fresh_dicts():

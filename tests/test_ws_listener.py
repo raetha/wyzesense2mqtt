@@ -581,6 +581,7 @@ class TestUnsafeRemoteId:
         "remote_id",
         [
             "../../etc/passwd",
+            "newline\n",
             "..",
             "a/b",
             "a\\b",

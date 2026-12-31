@@ -3,6 +3,7 @@ Tests for config.py — configuration loading, path helpers, service identity,
 per-dongle paths, legacy migration, and migration tracking.
 """
 
+import logging
 import os
 
 import pytest
@@ -273,6 +274,32 @@ def test_310_flat_files_load_without_migration(tmp_config_dir):
     r.reconcile_with_dongle("DONGLE_A", ["AAAAAAAA"])
     assert r.owner_of("AAAAAAAA") == "DONGLE_A"
     assert r.sensors["AAAAAAAA"]["name"] == "Front Door"
+
+
+def test_write_yaml_keeps_the_file_private(tmp_config_dir):
+    """config.yaml holds the MQTT password, so a mode the user set must survive a change made from HA."""
+    import config as cfg_module
+
+    path = tmp_config_dir / "config.yaml"
+    cfg_module.write_yaml(str(path), {"a": 1})
+    path.chmod(0o600)
+    assert cfg_module.write_yaml(str(path), {"a": 2}) is True
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_websockets_never_logs_messages(monkeypatch):
+    """Its DEBUG log has the start and end of every message, most of a remote's token included."""
+    import config as cfg_module
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", root.handlers[:])
+    level = root.level
+    try:
+        cfg_module.init_logging("DEBUG")
+        assert not logging.getLogger("websockets.client").isEnabledFor(logging.DEBUG)
+        assert logging.getLogger("ws2m").isEnabledFor(logging.DEBUG)
+    finally:
+        root.setLevel(level)
 
 
 def test_write_yaml_is_atomic(tmp_config_dir):

@@ -284,6 +284,10 @@ class SensorRegistry:
             # Remove legacy 'timeout' override — availability timeouts are now
             # type-driven constants in SENSOR_TYPES and are not user-configurable.
             entry.pop("timeout", None)
+            # An unquoted PIN is read as a number, which would never match what's typed.
+            if entry.get("pins"):
+                pins = entry["pins"] if isinstance(entry["pins"], list) else [entry["pins"]]
+                entry["pins"] = [str(pin) for pin in pins]
 
         return True
 

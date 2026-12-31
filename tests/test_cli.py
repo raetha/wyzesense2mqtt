@@ -1,11 +1,14 @@
 """
 Smoke tests for the CLI tools.
 
-These only exercise the argument parsers — not the command logic, which is
-already covered through the underlying modules (SensorRegistry, MqttGateway,
-etc.).  The goal is to confirm that the parsers are wired up correctly: valid
-invocations don't error, invalid ones do, and --help exits cleanly.
+Mostly that the argument parsers are wired up, since the underlying modules
+have tests of their own, and what each tool says when it can't go on.
 """
+
+import argparse
+import pathlib
+import re
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -305,3 +308,69 @@ def test_reset_with_yes_unpairs_all_and_confirms(capsys):
     dt.cmd_reset(dongle, SimpleNamespace(yes=True))
     dongle.delete_all.assert_called_once_with()
     assert "no sensors paired" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Input and files that can't be used
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["zz", "", "aa,55,43", "aa,55,43,05,27,00,6f"])
+def test_raw_rejects_what_is_not_a_packet(text, capsys):
+    import cli.dongle_tool as dt
+
+    dongle = MagicMock()
+    dt.cmd_raw(dongle, argparse.Namespace(bytes=text))
+    dongle.send_raw.assert_not_called()
+    assert "Error" in capsys.readouterr().out
+
+
+def test_raw_example_in_help_is_a_real_packet():
+    import cli.dongle_tool as dt
+
+    example = re.search(r"'([0-9a-f,]+)'", dt.cmd_raw.__doc__)[1]
+    dongle = MagicMock()
+    dt.cmd_raw(dongle, argparse.Namespace(bytes=example))
+    dongle.send_raw.assert_called_once()
+
+
+@pytest.mark.parametrize("run", ["cleanup", "remove"])
+def test_unreadable_sensors_file_stops_the_mqtt_tool(run, sample_config, tmp_dongle_dir, monkeypatch):
+    """Going on would take every sensor for an orphan and write an empty file over the user's."""
+    import cli.mqtt_tool as mt
+
+    data = pathlib.Path(tmp_dongle_dir)
+    (data / "state.yaml").write_text("AAAAAAAA: {dongle: LOCALDGL}\n")
+    broken = "AAAAAAAA:\n  name: Front: door\n"
+    (data / "sensors.yaml").write_text(broken)
+    client = MagicMock()
+    monkeypatch.setattr(mt.mqtt, "Client", client)
+    with pytest.raises(SystemExit, match="could not be read"):
+        if run == "cleanup":
+            mt.run_cleanup_discovery(apply=True, listen_seconds=0)
+        else:
+            mt.run_remove_dongle("LOCALDGL", apply=True)
+    client.assert_not_called()
+    assert (data / "sensors.yaml").read_text() == broken
+
+
+def test_mqtt_tool_says_when_the_broker_refuses(sample_config, monkeypatch):
+    import cli.mqtt_tool as mt
+
+    client = MagicMock()
+    client.loop_start.side_effect = lambda: client.on_connect(
+        client, None, None, mt.mqtt.ReasonCode(mt.mqtt.PacketTypes.CONNACK, "Not authorized"), None
+    )
+    monkeypatch.setattr(mt.mqtt, "Client", lambda *args, **kwargs: client)
+    with pytest.raises(SystemExit, match="Not authorized"):
+        mt._connect(sample_config)
+
+
+def test_mqtt_tool_says_when_there_is_no_broker(sample_config, monkeypatch):
+    import cli.mqtt_tool as mt
+
+    client = MagicMock()
+    client.connect.side_effect = ConnectionRefusedError(111, "Connection refused")
+    monkeypatch.setattr(mt.mqtt, "Client", lambda *args, **kwargs: client)
+    with pytest.raises(SystemExit, match="Connection refused"):
+        mt._connect(sample_config)
