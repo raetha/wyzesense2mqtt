@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Keypad: no PIN is valid until you set one.** Without any PIN set, every PIN was reported as valid, so an automation that disarms on a valid PIN would have let anyone in.
+- **Keypad: "Arm PIN capture" waits 2 minutes for a PIN.** It used to stay on, and added the next PIN anyone entered.
+- **Remote bridge: turning off "WebSocket remote listener" only disconnects the remotes.** They're unavailable until it's on again, and then connect by themselves. Before, they were removed and had to be paired again. "Remove remote" still does that, now also for a remote that hasn't connected since the hub started.
+
 ### Fixed
 
 - **Keypad: buttons, PINs and motion are recognised.** ws2m read a keypad's messages at the wrong places, so none of them did anything. They're now read as the Wyze Hub's were captured. This hasn't been tried on a keypad yet: if you have one, please [tell us how it goes](https://github.com/raetha/wyzesense2mqtt/issues). Thanks to @HclX, whose captures show how the Hub and its keypads talk, and to @drinfernoo.
@@ -24,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - **Keypad PINs and remotes' tokens stay out of the log.** At log level DEBUG, which bug reports ask for, it had the digits of each PIN entered on a keypad, and most (not all) of each remote's token.
+- **A new `config.yaml` is readable by its owner only.** An existing one stays as it is.
 - **`config.yaml` keeps the permissions you gave it.** A setting changed from Home Assistant made it readable for everyone again, with the MQTT password in it.
 
 ### Internal

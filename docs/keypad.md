@@ -118,8 +118,8 @@ PINs can be managed from either the Home Assistant device page or by editing `se
 Each keypad device in HA has three PIN management entities:
 
 - **PIN count** — a sensor showing how many PINs are currently configured.
-- **Arm PIN capture** — press this button, then enter the new PIN on the keypad. ws2m adds the next PIN anyone enters, however much later, so do it right away.
-- **Clear all PINs** — removes every configured PIN from `sensors.yaml`. After that every PIN counts as valid until you add one.
+- **Arm PIN capture** — press this button, then enter the new PIN on the keypad within 2 minutes.
+- **Clear all PINs** — removes every configured PIN from `sensors.yaml`. After that no PIN is valid until you add one.
 
 ### Managing PINs via sensors.yaml
 
@@ -134,7 +134,7 @@ KPADKPAD:
     - "5678"
 ```
 
-If `pins` is omitted or empty, **every PIN counts as valid** (`pin_valid: true`). Add at least one before an automation disarms on a valid PIN, or anyone can.
+If `pins` is omitted or empty, no PIN is valid (`pin_valid: false`).
 
 A single PIN can also be given as a plain string rather than a list:
 
@@ -173,7 +173,7 @@ actions:
 mode: queued
 ```
 
-A valid PIN disarms it. **[Add a PIN](#configuring-pins) first:** without any, every PIN counts as valid. The Disarm button isn't used here, since it doesn't ask for a PIN by itself.
+A valid PIN disarms it, so [add a PIN](#configuring-pins) first. The Disarm button isn't used here, since it doesn't ask for a PIN by itself.
 
 ```yaml
 alias: Keypad PIN disarms
@@ -238,7 +238,7 @@ The `CMD_PLAY_CHIME` command (`0x53/0x70`) sends audio to paired **Wyze Sense Ch
 Edit `sensors.yaml` and set `sensor_type: keypad` for the keypad MAC, then press **Reload config** on the hub's device page or restart ws2m.
 
 **`pin_valid` is always `false`.**  
-Check the `pins` list in `sensors.yaml`, with the PINs in quotes. The **PIN count** sensor on the HA device page shows how many ws2m has.
+Check the `pins` list in `sensors.yaml`, with the PINs in quotes. The **PIN count** sensor on the HA device page shows how many ws2m has. Without any, no PIN is valid.
 
 **Motion events stop arriving.**  
 The keypad PIR has a cooldown period of roughly 60 seconds between `active` events. If the sensor is quiet for more than 4 hours, ws2m will mark it offline — this is normal availability timeout behaviour and does not affect the alarm control panel entity.

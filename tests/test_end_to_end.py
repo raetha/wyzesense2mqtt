@@ -144,6 +144,40 @@ def test_remote_reconnects_and_its_sensors_are_not_orphaned(hub_with_remote):
     assert "stale_since" not in bridge._registry.state["REMOTSEN"]
 
 
+def test_remotes_stay_paired_while_the_listener_is_off(hub_with_remote):
+    bridge, broker, _local, relayed = hub_with_remote
+    relayed.alarm("REMOTSEN")
+    wait_for(lambda: broker.last("homeassistant/device/ws2m_sensor_REMOTSEN/config"), "the sensor in HA")
+    switch = f"ws2m/hub/{bridge._hub_id}/ws_enabled/set"
+
+    broker.send(switch, "false")
+    assert broker.last("ws2m/remote/test-remote/status") == "offline"
+    assert broker.last("ws2m/dongle/REMOTDGL/status") == "offline"
+    assert broker.last("ws2m/sensor/REMOTSEN/status") == "offline"
+    assert broker.last("homeassistant/device/ws2m_sensor_REMOTSEN/config")
+
+    bridge._remote_pairing_expires = 0  # so that only its token lets the remote back in
+    start = len(broker.messages)
+    broker.send(switch, "true")
+    wait_for(lambda: broker.seen("ws2m/dongle/REMOTDGL/status", "online", after=start), "the remote dongle")
+    wait_for(lambda: broker.last("ws2m/sensor/REMOTSEN/status") == "online", "its sensor")
+    assert broker.last("ws2m/remote/test-remote/status") == "online"
+    relayed.alarm("REMOTSEN", state=1)
+    wait_for(lambda: broker.seen("ws2m/sensor/REMOTSEN", '"state": "open"', after=start), "events")
+
+
+def test_a_paired_remote_that_is_away_can_be_removed(start_hub, tmp_config_dir):
+    import config
+
+    token = pathlib.Path(config.CONFIG_DIR, "remotes", "gone-remote", "token")
+    token.parent.mkdir(parents=True)
+    token.write_text("secret")
+    _bridge, broker = start_hub([SimulatedDongle("LOCALDGL", [])])
+    broker.send("ws2m/remote/gone-remote/remove", "remove")
+    assert not token.exists()
+    assert broker.last("homeassistant/device/ws2m_remote_gone-remote/config") == ""
+
+
 def test_removing_a_remote_leaves_local_sensors_alone(hub_with_remote):
     bridge, broker, local, relayed = hub_with_remote
     for dongle, mac in ((local, "LOCALSEN"), (relayed, "REMOTSEN")):
@@ -223,9 +257,32 @@ def test_keypad_works_end_to_end(start_hub):
         dongle.keypad("KPADKPAD", sub_event=0x08, data=digits)
         wait_for(lambda v=valid: f'"pin_valid": {v}' in (broker.last("ws2m/sensor/KPADKPAD/pin") or ""), "the PIN")
 
+    broker.send("ws2m/sensor/KPADKPAD/clear_pins", "clear")
+    dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
+    wait_for(lambda: '"pin_valid": false' in broker.last("ws2m/sensor/KPADKPAD/pin"), "no PIN to be valid")
+
     broker.send("ws2m/sensor/KPADKPAD/set", "armed_night")
     wait_for(lambda: dongle.keypad_replies, "the answer to the keypad")
     assert dongle.keypad_replies == [b"KPADKPAD" + bytes.fromhex("E9 04 03 02 04 00")]
+
+
+def test_pin_capture_ends_by_itself(start_hub, monkeypatch):
+    import bridge as bridge_module
+
+    dongle = SimulatedDongle("LOCALDGL", ["KPADKPAD"])
+    bridge, broker = start_hub([dongle], sensors={"KPADKPAD": {"sensor_type": "keypad", "pins": None}})
+    pins = lambda: bridge._registry.sensors["KPADKPAD"]["pins"]  # noqa: E731
+
+    monkeypatch.setattr(bridge_module, "PIN_CAPTURE_SECONDS", 0)
+    broker.send("ws2m/sensor/KPADKPAD/add_pin", "arm")
+    dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
+    wait_for(lambda: broker.last("ws2m/sensor/KPADKPAD/pin"), "the PIN")
+    assert pins() == []
+
+    monkeypatch.setattr(bridge_module, "PIN_CAPTURE_SECONDS", 120)
+    broker.send("ws2m/sensor/KPADKPAD/add_pin", "arm")
+    dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
+    wait_for(lambda: pins() == ["1234"], "the PIN to be added")
 
 
 def test_lost_dongle_can_be_cleaned_up(start_hub):

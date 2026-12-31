@@ -285,9 +285,9 @@ class SensorRegistry:
             # type-driven constants in SENSOR_TYPES and are not user-configurable.
             entry.pop("timeout", None)
             # An unquoted PIN is read as a number, which would never match what's typed.
-            if entry.get("pins"):
+            if "pins" in entry:
                 pins = entry["pins"] if isinstance(entry["pins"], list) else [entry["pins"]]
-                entry["pins"] = [str(pin) for pin in pins]
+                entry["pins"] = [str(pin) for pin in pins if pin is not None]
 
         return True
 

@@ -124,6 +124,9 @@ ORPHAN_SWEEP_INTERVAL_SECONDS = 3600
 # How often to look for local dongles that aren't open: failed, unplugged or new.
 DONGLE_SCAN_INTERVAL_SECONDS = 30
 
+# How long "Arm PIN capture" waits for a PIN before the next one typed is no longer added.
+PIN_CAPTURE_SECONDS = 120
+
 # ---------------------------------------------------------------------------
 # Remote WebSocket transport
 #
@@ -341,7 +344,7 @@ class DongleWorker:
         self._dongle_status_topic = ""
 
         # Keypad PIN capture state: MAC → True when armed for next PIN entry
-        self._keypad_pin_capture: dict[str, bool] = {}
+        self._keypad_pin_capture: dict[str, float] = {}  # keypad MAC → when waiting for a PIN ends
         # MACs we've already warned about for auto-add
         self._auto_add_warned: set[str] = set()
         # Invalid MACs already being removed from the dongle
@@ -851,8 +854,8 @@ class DongleWorker:
         mac = self._mac_from_topic(msg.topic, "/add_pin")
         if mac is None or mac not in self._registry.sensors:
             return
-        self._logger.info(f"Keypad {mac}: PIN capture armed — enter PIN on keypad to add it")
-        self._keypad_pin_capture[mac] = True
+        self._logger.info(f"Keypad {mac}: enter a PIN on it within {PIN_CAPTURE_SECONDS} seconds to add it")
+        self._keypad_pin_capture[mac] = time.monotonic() + PIN_CAPTURE_SECONDS
 
     def _on_mqtt_keypad_clear_pins(self, client, userdata, msg) -> None:
         """Handle Clear PINs button press — wipe all configured PINs."""
@@ -1091,7 +1094,7 @@ class DongleWorker:
                 configured_pins = [configured_pins]
 
             # If PIN capture is armed, absorb this PIN into the config
-            if event.pin and self._keypad_pin_capture.pop(event.mac, False):
+            if event.pin and time.monotonic() < self._keypad_pin_capture.pop(event.mac, 0):
                 added = registry.add_pin(event.mac, event.pin)
                 if added:
                     self._logger.info(f"Keypad {event.mac}: PIN captured and added")
@@ -1111,8 +1114,9 @@ class DongleWorker:
                 if isinstance(configured_pins, str):
                     configured_pins = [configured_pins]
 
-            pin_valid = not configured_pins or event.pin in configured_pins
-            self._logger.info(f"Keypad {event.mac}: PIN confirmed — valid={pin_valid}")
+            pin_valid = event.pin in configured_pins
+            hint = "" if configured_pins else " (no PIN is set, so none is valid)"
+            self._logger.info(f"Keypad {event.mac}: PIN confirmed — valid={pin_valid}{hint}")
             self._gateway.publish(
                 f"{cfg['self_topic_root']}/sensor/{event.mac}/pin",
                 {
@@ -1232,6 +1236,13 @@ class DongleWorker:
                 _name = sensor.get("name", "")
                 _label = f" ({_name})" if _name else ""
                 self._logger.warning(f"{mac}{_label} has gone offline (no data for >{timeout / 3600:.1f}h)")
+
+    def disconnect_remote(self) -> None:
+        """End the connection to this remote dongle, which counts as lost until the remote connects again."""
+        self._failed = True
+        if self._dongle:
+            self._dongle.stop()
+        self._publish_offline()
 
     def reconnect_remote(self, transport: dongle_protocol.Transport) -> None:
         """Replace the underlying transport after a relay reconnect.
@@ -1727,6 +1738,13 @@ class Bridge:
             (self._hub_ws_enabled_topic, self._on_mqtt_hub_ws_enabled),
         ):
             self._gateway.subscribe(topic, callback)
+        # So that one that never connects again can be removed
+        for remote_id in self._paired_remote_ids():
+            self._subscribe_remote(remote_id)
+
+    def _paired_remote_ids(self) -> list[str]:
+        remotes_path = pathlib.Path(_cfg_mod.CONFIG_DIR) / "remotes"
+        return [token.parent.name for token in remotes_path.glob("*/token")]
 
     def _publish_not_connected_yet(self) -> None:
         """Mark every known dongle and remote offline before the hub counts as online.
@@ -1735,8 +1753,7 @@ class Bridge:
         """
         root = self._config["self_topic_root"]
         topics = [f"{root}/dongle/{mac}/status" for mac in self._registry.known_dongle_macs()]
-        remotes_path = pathlib.Path(_cfg_mod.CONFIG_DIR) / "remotes"
-        topics += [f"{root}/remote/{token.parent.name}/status" for token in remotes_path.glob("*/token")]
+        topics += [f"{root}/remote/{remote_id}/status" for remote_id in self._paired_remote_ids()]
         for topic in topics:
             self._gateway.publish(topic, "offline", is_json=False, wait=False, qos=QOS_STATUS, retain=RETAIN_STATUS)
 
@@ -2341,14 +2358,15 @@ class Bridge:
             self._ws_listener = None
             self._ws_listener_thread = None
             self._logger.info("WebSocket listener stopped")
-            # Clean up all remote workers and their full topic chains.
-            # When the listener is off, remotes can't connect, so clear everything
-            # (sensor → dongle → remote) so HA doesn't show stale entities.
+            # The remotes keep their tokens, and connect again when the listener is back on.
             with self._workers_lock:
-                remote_ids = list({w._remote_id for w in self._workers if w._remote_id})
-            for remote_id in remote_ids:
-                self._logger.info(f"WebSocket disabled — removing remote chain for {remote_id}")
-                self._remove_remote_chain(remote_id)
+                workers = [w for w in self._workers if w._remote_id]
+            for worker in workers:
+                worker.disconnect_remote()
+            for remote_id in {w._remote_id for w in workers}:
+                self._publish_remote_status(remote_id, "offline")
+                self._publish_remote_dongle_count(remote_id)
+            self._publish_hub_counts()
 
         if self._gateway and self._hub_id:
             self._gateway.publish(
