@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.1.1] - 2027-01-01
+
+Reads the keypad's messages correctly, gives PINs, remotes and `config.yaml` safer defaults, and fixes sensors and dongles that were shown as offline without a reason.
+
+**On upgrade:** if an automation uses a keypad's `pin_valid`, [add a PIN](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md#configuring-pins) first: no PIN is valid until you do.
+
 ### Changed
 
 - **Keypad: no PIN is valid until you set one.** Without any PIN set, every PIN was reported as valid, so an automation that disarms on a valid PIN would have let anyone in.
@@ -468,7 +474,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.1...dev
+[4.1.1]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...4.1.1
 [4.1.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...4.1.0
 [4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
