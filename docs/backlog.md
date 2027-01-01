@@ -32,9 +32,9 @@ The temperature byte is read as unsigned; how the sensor reports negative values
 
 ## Structure
 
-### `hub/bridge.py` holds three things
+### `Bridge` handles every remote too
 
-The remote transport, `DongleWorker` and `Bridge` (with every hub and remote command) share one file of over 2,000 lines. **Possible approach:** move the transport and the worker to modules of their own, and the remotes' part of `Bridge` to a class; no behaviour change. Best done on its own, before the next feature that touches it.
+`hub/bridge.py` has the commands of the hub and of each remote in one class. **Possible approach:** a class of its own for the remotes' part, once something new is added to it; they share the list of workers and its lock.
 
 ---
 

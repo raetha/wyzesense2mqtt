@@ -6,7 +6,7 @@ A standalone library for communicating with the Wyze Sense USB bridge dongle
 other ws2m-specific modules and can be used independently by other projects.
 
 Transport (ABC) and LocalTransport are defined here.  RemoteTransport (WebSocket
-relay for the ws2m remote bridge) is a ws2m-specific concern in bridge.py.
+relay for the ws2m remote bridge) is a ws2m-specific concern in remote_transport.py.
 
 Handles low-level communication with the Wyze Sense USB bridge dongle
 (HID device, vendor 1a86 / product e024).  This module was originally
@@ -58,7 +58,7 @@ _logger = logging.getLogger("ws2m.dongle")
 #
 # dongle_protocol defines the abstract interface and LocalTransport, the concrete
 # implementation for a local USB HID fd.  RemoteTransport (WebSocket relay) is a
-# ws2m-specific concern and lives in bridge.py, which imports Transport from here.
+# ws2m-specific concern and lives in remote_transport.py, which imports Transport from here.
 # ---------------------------------------------------------------------------
 
 

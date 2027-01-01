@@ -114,7 +114,7 @@ class TestAuthSuccessWithToken:
         assert any('"auth_ok"' in m for m in text_sends)
 
     def test_on_connection_called_with_remote_transport(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         token = "my-valid-token"
         remote_id = "test-uuid-abc"
@@ -184,7 +184,7 @@ class TestAdoptionFlow:
         """No token + pairing active → auth_token sent, ack received, on_connection called."""
         import tempfile
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         tmp = pathlib.Path(tempfile.mkdtemp())
         remotes_path = tmp / "remotes"
@@ -280,7 +280,7 @@ class TestReplayFrames:
 
     def test_replay_frames_received_before_replay_done(self):
         """With queue_depth=2, the listener reads 2 binary frames then replay_done."""
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         token = "my-token"
         listener, on_conn, _ = _build_listener_with_stored_token(token)
@@ -576,7 +576,7 @@ class TestReplayDoneEdgeCases:
 #
 # remote_id arrives before any authentication and is used both as a
 # filesystem path component (remotes_path/<remote_id>/token) and as an MQTT
-# topic segment throughout bridge.py, so unsafe values must be rejected here.
+# topic segment throughout the hub, so unsafe values must be rejected here.
 # ---------------------------------------------------------------------------
 
 

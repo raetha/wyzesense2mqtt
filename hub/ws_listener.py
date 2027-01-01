@@ -64,7 +64,7 @@ from bridge import RemoteTransport
 # remote_id is attacker-controlled at the point it's first read (it arrives
 # before any auth check), and it is used both as a filesystem path component
 # (remotes_path/<remote_id>/token) and as an MQTT topic segment throughout
-# bridge.py.  Restrict it to a safe, hostname-like charset so it can never
+# the hub.  Restrict it to a safe, hostname-like charset so it can never
 # contain a path separator, "..", or an MQTT wildcard ("+", "#").
 _SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -320,7 +320,7 @@ class WebSocketListener:
         token_provided = msg.get("token")  # None if not present
 
         # remote_id gets used as a path component and an MQTT topic segment
-        # below and throughout bridge.py — reject anything unsafe before any
+        # below and throughout the hub — reject anything unsafe before any
         # of that happens, regardless of whether a token was provided.
         if not _is_safe_identifier(remote_id):
             ws.send(json.dumps({"type": "auth_fail", "reason": "invalid_remote_id"}))

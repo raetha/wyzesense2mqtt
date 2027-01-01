@@ -1,5 +1,5 @@
 """
-Tests for bridge.py — DongleWorker event handler logic and availability checking.
+Tests for bridge.py, dongle_worker.py and remote_transport.py.
 
 DongleWorker is tested with mocked MqttGateway, SensorRegistry, and Dongle
 so no real hardware or broker is required.
@@ -21,7 +21,7 @@ from conftest import TEST_DONGLE_MAC, TEST_HUB_ID
 
 def _bare_worker():
     """Return a real DongleWorker around mocks; tests set what they need on it."""
-    from bridge import DongleWorker
+    from dongle_worker import DongleWorker
 
     return DongleWorker("/dev/hidraw0", MagicMock(), {}, TEST_HUB_ID, logging.getLogger("test"), MagicMock())
 
@@ -940,7 +940,7 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
     """reconnect_remote stops the existing dongle and opens a new one via the new transport."""
     from unittest.mock import MagicMock, patch
 
-    from bridge import RemoteTransport
+    from remote_transport import RemoteTransport
 
     gateway = MagicMock()
     gateway.is_connected = True
@@ -2127,7 +2127,7 @@ def test_on_dongle_event_battery_pct_none_for_unknown_type(tmp_config_dir, sampl
 
 
 # ---------------------------------------------------------------------------
-# RemoteTransport (defined in bridge.py)
+# RemoteTransport
 # ---------------------------------------------------------------------------
 
 
@@ -2144,21 +2144,21 @@ class TestRemoteTransport:
     """RemoteTransport drains the replay deque before switching to live recv()."""
 
     def test_remote_id_property(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         t = RemoteTransport(ws, remote_id="pi-floor2", dongle_mac="AABBCCDD", replay_frames=[])
         assert t.remote_id == "pi-floor2"
 
     def test_dongle_mac_property(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         t = RemoteTransport(ws, remote_id="r1", dongle_mac="AABBCCDD", replay_frames=[])
         assert t.dongle_mac == "AABBCCDD"
 
     def test_replay_frames_drained_before_live(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         replay = [b"\x01" * 64, b"\x02" * 64]
         live = b"\x03" * 64
@@ -2171,7 +2171,7 @@ class TestRemoteTransport:
         ws.recv.assert_called_once()
 
     def test_empty_replay_goes_straight_to_ws(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         live = b"\xaa" * 64
         ws = _make_ws_mock([live])
@@ -2181,7 +2181,7 @@ class TestRemoteTransport:
         ws.recv.assert_called_once()
 
     def test_write_calls_ws_send(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         t = RemoteTransport(ws, remote_id="r1", dongle_mac="MAC1", replay_frames=[])
@@ -2190,7 +2190,7 @@ class TestRemoteTransport:
         ws.send.assert_called_once_with(data)
 
     def test_close_calls_ws_close(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         t = RemoteTransport(ws, remote_id="r1", dongle_mac="MAC1", replay_frames=[])
@@ -2198,7 +2198,7 @@ class TestRemoteTransport:
         ws.close.assert_called_once()
 
     def test_close_swallows_exceptions(self):
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = MagicMock()
         ws.close.side_effect = RuntimeError("already closed")
@@ -2207,7 +2207,7 @@ class TestRemoteTransport:
 
     def test_text_messages_from_ws_skipped_and_returns_empty(self):
         """Unexpected JSON control messages during forwarding are skipped."""
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         text_msg = '{"type": "ping"}'
         binary_msg = b"\x05" * 64
@@ -2221,7 +2221,7 @@ class TestRemoteTransport:
 
     def test_remote_unhealthy_triggers_callback_and_returns_empty(self):
         """remote_unhealthy JSON text frame triggers on_health_change(remote_id, False)."""
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         health_calls = []
 
@@ -2242,7 +2242,7 @@ class TestRemoteTransport:
 
     def test_remote_healthy_triggers_callback_and_returns_empty(self):
         """remote_healthy JSON text frame triggers on_health_change(remote_id, True)."""
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         health_calls = []
 
@@ -2261,7 +2261,7 @@ class TestRemoteTransport:
         """Health messages with no callback set are silently ignored."""
         import json
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         unhealthy_msg = json.dumps({"type": "remote_unhealthy", "reason": "dongle_lost"})
         ws = _make_ws_mock([unhealthy_msg])
@@ -2273,7 +2273,7 @@ class TestRemoteTransport:
         """send_restart() sends {"type": "restart"} as a JSON text frame."""
         import json
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         ws.send = MagicMock()
@@ -2289,7 +2289,7 @@ class TestRemoteTransport:
         """send_dongle() sends {\"type\": \"set_dongle\", \"value\": ...} as a JSON text frame."""
         import json
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         ws.send = MagicMock()
@@ -2305,7 +2305,7 @@ class TestRemoteTransport:
         """send_log_level() sends {\"type\": \"set_log_level\", \"level\": ...} as a JSON text frame."""
         import json
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([])
         ws.send = MagicMock()
@@ -2321,7 +2321,7 @@ class TestRemoteTransport:
         """An unknown text control message from the remote logs a warning and returns b\"\"."""
         import json
 
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock([json.dumps({"type": "unknown_future_message"})])
         t = RemoteTransport(ws, remote_id="r1", dongle_mac="MAC1", replay_frames=[])
@@ -2330,7 +2330,7 @@ class TestRemoteTransport:
 
     def test_non_json_text_from_remote_is_logged_not_raised(self):
         """A non-JSON text message from the remote logs a warning and returns b\"\"."""
-        from bridge import RemoteTransport
+        from remote_transport import RemoteTransport
 
         ws = _make_ws_mock(["not valid json"])
         t = RemoteTransport(ws, remote_id="r1", dongle_mac="MAC1", replay_frames=[])
