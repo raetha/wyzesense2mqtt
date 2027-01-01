@@ -3,6 +3,7 @@ The real hub and remote together, with simulated dongles and no mocks between th
 """
 
 import importlib.util
+import json
 import logging
 import os
 import pathlib
@@ -339,9 +340,81 @@ def test_keypad_works_end_to_end(start_hub):
     dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
     wait_for(lambda: '"pin_valid": false' in broker.last("ws2m/sensor/KPADKPAD/pin"), "no PIN to be valid")
 
+    dongle.keypad_replies.clear()
     broker.send("ws2m/sensor/KPADKPAD/set", "armed_night")
     wait_for(lambda: dongle.keypad_replies, "the answer to the keypad")
     assert dongle.keypad_replies == [b"KPADKPAD" + bytes.fromhex("E9 04 03 02 04 00")]
+
+
+def _alarm_needing_a_pin(broker, monkeypatch):
+    """Home Assistant's alarm and the keypad guide's automations: it arms and disarms for a valid PIN only."""
+    publish = broker.publish
+
+    def _publish(topic, payload=None, **kwargs):
+        result = publish(topic, payload, **kwargs)
+        if topic == "ws2m/sensor/KPADKPAD/pin":
+            message = json.loads(payload)
+            if message["pin_valid"]:
+                state = {"disarm": "disarmed", "arm_home": "armed_home", "arm_away": "arming"}[message["action"]]
+                # Home Assistant answers from elsewhere, not while the hub is still publishing.
+                threading.Thread(target=broker.send, args=("ws2m/sensor/KPADKPAD/set", state)).start()
+        return result
+
+    monkeypatch.setattr(broker, "publish", _publish)
+
+
+def _use_keypad(dongle, broker):
+    """Arm with a button and two tries at the PIN, come back, and disarm."""
+
+    def _expect(data, what):
+        reply = b"KPADKPAD" + bytes.fromhex(data)
+        wait_for(lambda: dongle.keypad_replies, what)
+        assert dongle.keypad_replies == [reply], what
+        dongle.keypad_replies.clear()
+
+    def _enter(digits):
+        dongle.keypad("KPADKPAD", sub_event=0x06, data=b"\xff")
+        wait_for(lambda: dongle.keypad_replies, "the answer to the PIN's start")
+        dongle.keypad_replies.clear()
+        dongle.keypad("KPADKPAD", sub_event=0x08, data=digits)
+
+    broker.send("ws2m/sensor/KPADKPAD/set", "disarmed")
+    _expect("E9 04 03 01 04 00", "the alarm's state")
+    dongle.keypad("KPADKPAD", sub_event=0x0A, data=b"\x01\x00")
+    _expect("E9 03 0B 01 04", "the answer to motion")
+    dongle.keypad("KPADKPAD", sub_event=0x02, data=b"\x03\x00")
+    _expect("E9 04 03 01 04 FF", "being asked for a PIN")
+    _enter(b"\x09\x09\x09\x09")
+    _expect("E9 02 09 00", "the wrong PIN's refusal")
+    _enter(b"\x01\x02\x03\x04")
+    _expect("E9 04 03 03 02 00", "the exit delay")
+    broker.send("ws2m/sensor/KPADKPAD/set", "armed_away")
+    _expect("E9 04 03 03 04 00", "the armed state")
+    broker.send("ws2m/sensor/KPADKPAD/set", "pending")
+    _expect("E9 04 03 04 01 00", "the entry delay")
+    _enter(b"\x01\x02\x03\x04")
+    _expect("E9 04 03 01 04 00", "the alarm being off")
+
+
+def test_keypad_arms_and_disarms_an_alarm(start_hub, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    dongle = SimulatedDongle("LOCALDGL", ["KPADKPAD"])
+    _bridge, broker = start_hub([dongle], sensors={"KPADKPAD": {"sensor_type": "keypad", "pins": ["1234"]}})
+    _alarm_needing_a_pin(broker, monkeypatch)
+    _use_keypad(dongle, broker)
+    for secret in ("1234", "9999", "01 02 03 04", "01,02,03,04"):
+        assert not any(secret in payload for _topic, payload in broker.messages), "a PIN was published"
+        assert secret not in caplog.text, "a PIN was logged"
+
+
+def test_keypad_on_a_remote_is_answered(hub_with_remote, monkeypatch):
+    bridge, broker, _local, relayed = hub_with_remote
+    relayed.sensors.append("KPADKPAD")
+    relayed.keypad("KPADKPAD", sub_event=0x0A, data=b"\x00\x00")
+    wait_for(lambda: "ws2m/sensor/KPADKPAD/set" in broker.subscribed, "the keypad's topics")
+    bridge._registry.add_pin("KPADKPAD", "1234")
+    _alarm_needing_a_pin(broker, monkeypatch)
+    _use_keypad(relayed, broker)
 
 
 def test_pin_capture_ends_by_itself(start_hub, monkeypatch):
