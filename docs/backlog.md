@@ -16,9 +16,13 @@ This is not a roadmap or a commitment to a version; items get pulled from here i
 
 Letting a real Home Assistant take in every payload finds what it refuses: the keypad's PIN count, and the chime's button in 4.0.0 (#107). **Possible approach:** a CI job of its own that starts Mosquitto and Home Assistant (the `homeassistant` package runs from a script, with the MQTT integration added through its config flow; `pytest-homeassistant-custom-component` lags behind Home Assistant's releases) and compares its entities with the payloads.
 
-### The keypad gets no answers
+### The alarm can't check a keypad's PIN itself
 
-The Wyze Hub answers each button, PIN entry and motion ([protocol.md §7.1](protocol.md#71-keypad-reply-0x5353)); that's how a keypad knows the alarm's state and asks for a PIN. ws2m only passes the state on when it changes. **Possible approach:** remember the last state from the command topic and answer as the Hub does; HclX/wyzesense2mqtt-rs does, and passes the PIN to Home Assistant for the alarm to check. **Needs** someone with a keypad.
+ws2m checks PINs against its own list and never publishes the digits, so an alarm with a code per person, such as Alarmo, can't tell who entered one. **Possible approach:** an option, off by default, that adds the digits to the PIN message. **Why deferred:** everyone with access to the broker would see them.
+
+### The keypad's panel shows a button that did nothing
+
+Pressing Disarm or Away sets the keypad's alarm panel in Home Assistant at once, and it stays that way if the alarm then doesn't follow. The panel of the alarm itself is right. **Possible approach:** publish buttons as events, and only the alarm's state on the panel. **Why deferred:** automations rely on `alarm_mode` for the buttons.
 
 ### A remote can replay an old event after a newer one
 

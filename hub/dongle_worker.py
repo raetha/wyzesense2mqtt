@@ -8,6 +8,7 @@ import time
 from collections import deque
 
 import dongle_protocol
+from keypad import ACTIONS, KeypadResponder
 from mqtt import (
     DISCOVERY_SCHEMA_VERSION,
     QOS_NUMBER,
@@ -22,21 +23,6 @@ from ws2m_version import BUILD
 
 # How long "Arm PIN capture" waits for a PIN before the next one typed is no longer added.
 PIN_CAPTURE_SECONDS = 120
-
-# What to tell a keypad for each alarm state of Home Assistant.  It knows four, and the Wyze Hub
-# goes on saying "disarmed" during an exit delay; see protocol.md §7.1.
-_KEYPAD_STATE_BYTES: dict[str, int] = {
-    "disarmed": 0x01,
-    "arming": 0x01,
-    "disarming": 0x01,
-    "armed_home": 0x02,
-    "armed_night": 0x02,
-    "armed_away": 0x03,
-    "armed_vacation": 0x03,
-    "armed_custom_bypass": 0x03,
-    "pending": 0x04,
-    "triggered": 0x04,
-}
 
 
 class DongleWorker:
@@ -90,7 +76,7 @@ class DongleWorker:
         self._remove_topic = ""
         self._dongle_status_topic = ""
 
-        # Keypad PIN capture state: MAC → True when armed for next PIN entry
+        self._keypads = KeypadResponder(self._send_keypad_reply, self._logger)
         self._keypad_pin_capture: dict[str, float] = {}  # keypad MAC → when waiting for a PIN ends
         # MACs we've already warned about for auto-add
         self._auto_add_warned: set[str] = set()
@@ -173,6 +159,7 @@ class DongleWorker:
     def close(self) -> None:
         """Close the dongle without publishing anything, for a worker that is given up."""
         self._stopped = True
+        self._keypads.stop()
         if self._dongle:
             self._dongle.stop()
 
@@ -574,8 +561,8 @@ class DongleWorker:
     def _on_mqtt_keypad_command(self, client, userdata, msg) -> None:
         """Handle an inbound command from HA / Alarmo on a keypad command topic.
 
-        Reflects the commanded state back onto the keypad's state topic and
-        tells the keypad.
+        Reflects the commanded state back onto the keypad's state topic, and answers a
+        button or PIN that waits for it.
         """
         mac = self._mac_from_topic(msg.topic, "/set")
         if mac is None:
@@ -589,15 +576,16 @@ class DongleWorker:
             {"alarm_mode": payload_str},
         )
 
-        state_byte = _KEYPAD_STATE_BYTES.get(payload_str)
-        if state_byte is not None and self._dongle is not None:
-            try:
-                self._dongle.send_keypad_status(mac, state_byte)
-                self._logger.debug(f"Sent keypad status 0x{state_byte:02X} to {mac}")
-            except Exception as exc:
-                self._logger.warning(f"Failed to send keypad status to {mac}: {exc}")
-        elif state_byte is None:
-            self._logger.debug(f"No keypad state byte mapping for {payload_str!r}")
+        self._keypads.alarm_state(mac, payload_str)
+
+    def _send_keypad_reply(self, mac: str, data: bytes) -> None:
+        if self._dongle is None:
+            return
+        try:
+            self._dongle.send_keypad_reply(mac, data)
+            self._logger.debug(f"Keypad {mac}: answered {data.hex(' ')}")
+        except Exception as exc:
+            self._logger.warning(f"Failed to answer keypad {mac}: {exc or type(exc).__name__}")
 
     def _on_mqtt_keypad_add_pin(self, client, userdata, msg) -> None:
         """Handle Add PIN button press — arm ws2m to capture the next hardware PIN entry."""
@@ -816,6 +804,7 @@ class DongleWorker:
 
         # Route keypad sub-events
         if event.event == "keypad_mode":
+            self._keypads.button(event.mac, event.alarm_mode)
             self._gateway.publish(
                 f"{cfg['self_topic_root']}/sensor/{event.mac}",
                 {
@@ -826,6 +815,8 @@ class DongleWorker:
             )
             return
         if event.event == "keypad_motion":
+            if event.motion == "active":
+                self._keypads.motion(event.mac)
             self._gateway.publish(
                 f"{cfg['self_topic_root']}/sensor/{event.mac}",
                 {
@@ -837,6 +828,7 @@ class DongleWorker:
             return
         if event.event == "keypad_pin_start":
             self._logger.debug(f"Keypad {event.mac}: PIN entry started")
+            self._keypads.pin_started(event.mac)
             return
         if event.event == "keypad_pin_confirm":
             sensor_cfg = registry.sensors.get(event.mac, {})
@@ -866,12 +858,14 @@ class DongleWorker:
                     configured_pins = [configured_pins]
 
             pin_valid = event.pin in configured_pins
+            action = ACTIONS[self._keypads.pin(event.mac, pin_valid)]
             hint = "" if configured_pins else " (no PIN is set, so none is valid)"
             self._logger.info(f"Keypad {event.mac}: PIN confirmed — valid={pin_valid}{hint}")
             self._gateway.publish(
                 f"{cfg['self_topic_root']}/sensor/{event.mac}/pin",
                 {
                     "pin_valid": pin_valid,
+                    "action": action,
                     "battery": getattr(event, "battery", None),
                     "signal_strength": getattr(event, "signal_strength", None),
                 },
@@ -1058,6 +1052,7 @@ class DongleWorker:
     def stop(self) -> None:
         """Publish dongle and remote device offline, save state, stop dongle thread."""
         self._stopped = True
+        self._keypads.stop()
         if self._gateway and self._dongle:
             self._gateway.publish(
                 self._dongle_status_topic, "offline", is_json=False, qos=QOS_STATUS, retain=RETAIN_STATUS

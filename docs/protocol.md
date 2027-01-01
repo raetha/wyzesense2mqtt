@@ -276,11 +276,12 @@ What the Wyze Hub sends a keypad, always in answer to one of its events. The don
 | `03 <mode> <phase> <FF or 00>` | A button or a PIN. `FF` asks the keypad for a PIN |
 | `07 <mode>` | PIN entry started |
 | `09 00` | A PIN: it's wrong |
+| `03 FF FF 00` | A PIN no button asked for, while disarmed |
 | `0B <mode> <phase>` | Motion |
 
-`mode` is `01`=disarmed, `02`=home, `03`=away, `04`=entry delay or alarm. `phase` is `04`=steady, `02`=exit delay starting, `01`=entry delay or alarm. During an exit delay the Hub keeps reporting disarmed. Captured by HclX/wyzesense2mqtt-rs.
+`mode` is `01`=disarmed, `02`=home, `03`=away, `04`=entry delay or alarm. `phase` is `04`=steady, `02`=exit delay starting, `01`=entry delay or alarm. The answer to what started an exit delay has the mode being armed (`03 03 02 00` for away); after that, until the delay ends, the Hub reports disarmed. The Hub doesn't answer the panic button or the end of motion. Captured by HclX/wyzesense2mqtt-rs.
 
-ws2m only sends `03 <mode> <phase> 00`, when it's told the alarm's state; it doesn't answer the keypad's events yet. **Not tried on a keypad:** whether one takes a reply it didn't ask for.
+ws2m answers the same way (`hub/keypad.py`, [keypad.md](keypad.md#what-the-keypad-is-told)), and also sends `03 <mode> <phase> 00` unasked when the alarm's state changes. **Not tried on a keypad:** whether one takes a reply it didn't ask for.
 
 ---
 

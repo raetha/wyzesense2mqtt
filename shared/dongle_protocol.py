@@ -239,11 +239,8 @@ _KEYPAD_MODE_STATES: dict[int, str] = {
     0x04: "triggered",
 }
 
-# Bytes of the status reply to a keypad (CMD_SEND_KEYPAD_EVENT)
+# Between the keypad's MAC and the reply's length (CMD_SEND_KEYPAD_EVENT)
 _KEYPAD_REPLY_MARKER = 0xE9
-_KEYPAD_REPLY_STATUS = 0x03
-_KEYPAD_PHASE_ENTRY = 0x01  # entry delay, or the alarm sounding
-_KEYPAD_PHASE_STEADY = 0x04
 
 
 # ---------------------------------------------------------------------------
@@ -452,18 +449,10 @@ class Packet:
         return cls(cls.CMD_PLAY_CHIME, mac.encode("ascii") + bytes([ring_id, repeat_count, volume]))
 
     @classmethod
-    def send_keypad_status(cls, mac: str, state_byte: int) -> "Packet":
-        """Build the packet that tells a keypad the current alarm state.
-
-        *state_byte* is 0x01 disarmed, 0x02 armed home, 0x03 armed away, 0x04 entry delay or
-        triggered.  The bytes are those the Wyze Hub sends in reply to a button; see
-        protocol.md §7.1.
-        """
+    def keypad_reply(cls, mac: str, data: bytes) -> "Packet":
+        """Build the packet that answers a keypad; protocol.md §7.1 lists what *data* can be."""
         assert isinstance(mac, str) and len(mac) == 8
-        assert isinstance(state_byte, int) and 0x00 <= state_byte <= 0xFF
-        phase = _KEYPAD_PHASE_ENTRY if state_byte == 0x04 else _KEYPAD_PHASE_STEADY
-        status = bytes([_KEYPAD_REPLY_STATUS, state_byte, phase, 0x00])
-        return cls(cls.CMD_SEND_KEYPAD_EVENT, mac.encode("ascii") + bytes([_KEYPAD_REPLY_MARKER, len(status)]) + status)
+        return cls(cls.CMD_SEND_KEYPAD_EVENT, mac.encode("ascii") + bytes([_KEYPAD_REPLY_MARKER, len(data)]) + data)
 
     @classmethod
     def sync_time_ack(cls) -> "Packet":
@@ -1145,9 +1134,9 @@ class Dongle:
         """Play a chime tone on a paired chime sensor."""
         self._do_simple_command(Packet.play_chime(mac, ring_id, repeat_count, volume))
 
-    def send_keypad_status(self, mac: str, state_byte: int) -> None:
-        """Tell a keypad the current alarm state; see Packet.send_keypad_status."""
-        self._send_packet(Packet.send_keypad_status(mac, state_byte))
+    def send_keypad_reply(self, mac: str, data: bytes) -> None:
+        """Answer a keypad; see Packet.keypad_reply.  Doesn't wait, so an event handler may call it."""
+        self._send_packet(Packet.keypad_reply(mac, data))
 
     def send_raw(self, data: bytes) -> None:
         """Send a raw packet (for diagnostics / testing)."""

@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **A "Last seen" entity for each sensor** says when ws2m last heard from it, also once the sensor is offline. It's disabled at first: enable it on the sensor's device page. Without Home Assistant, the time is on `<self_topic_root>/sensor/<mac>/last_seen`.
+- **Keypad: ws2m answers it as the Wyze Hub does.** The keypad is told the alarm's state when someone comes near or enters a PIN, asks for a PIN after Disarm, or when the alarm doesn't arm without one, and learns whether the PIN worked. For this, ws2m needs the alarm's state: update your automations to those in the [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md#using-it-with-an-alarm), where a PIN can now also arm. PINs still never leave ws2m. This is tested with a simulated keypad only: if you have a real one, please [tell us how it goes](https://github.com/raetha/wyzesense2mqtt/issues). Thanks to @HclX, who captured the Hub's answers.
 
 ### Deprecated
 

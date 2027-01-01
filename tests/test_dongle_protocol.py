@@ -710,26 +710,29 @@ def test_keypad_sensor_type_name():
 
 
 @pytest.mark.parametrize(
-    ("state_byte", "packet"),
+    ("mac", "data", "packet"),
     [
-        (0x01, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 01 04 00"),
-        (0x04, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 04 01 00"),
+        ("77C066C0", "03 03 04 FF", "AA 55 53 11 53 37 37 43 30 36 36 43 30 E9 04 03 03 04 FF 05 6C"),
+        ("77C066C0", "09 00", "AA 55 53 0F 53 37 37 43 30 36 36 43 30 E9 02 09 00 04 68"),
+        ("77C0CE7F", "07 04", "AA 55 53 0F 53 37 37 43 30 43 45 37 46 E9 02 07 04 04 90"),
+        ("77C51779", "0B 02 04", "AA 55 53 10 53 37 37 43 35 31 37 37 39 E9 03 0B 02 04 04 70"),
     ],
 )
-def test_keypad_status_is_what_the_hub_sends(state_byte, packet):
+def test_keypad_reply_is_what_the_hub_sends(mac, data, packet):
+    """Captured from a Wyze Hub by HclX/wyzesense2mqtt-rs."""
     from dongle_protocol import Packet
 
-    assert Packet.send_keypad_status("KPADKPAD", state_byte).to_bytes()[:-2] == bytes.fromhex(packet)
+    assert Packet.keypad_reply(mac, bytes.fromhex(data)).to_bytes() == bytes.fromhex(packet)
 
 
-def test_keypad_status_waits_for_no_answer():
+def test_keypad_reply_waits_for_no_answer():
     """The dongle sends none, so waiting would hold up MQTT and report a failure each time."""
     from dongle_protocol import Dongle
 
     dongle = Dongle.__new__(Dongle)
     dongle._transport = MagicMock()
     started = time.monotonic()
-    dongle.send_keypad_status("KPADKPAD", 0x01)
+    dongle.send_keypad_reply("KPADKPAD", b"\x09\x00")
     assert time.monotonic() - started < 0.5
     dongle._transport.write.assert_called_once()
 
