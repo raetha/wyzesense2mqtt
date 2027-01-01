@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**On upgrade:** if your climate sensor showed a temperature that was far too low and you corrected it in Home Assistant, such as with a template, remove that correction.
+
+### Added
+
+- **A "Last seen" entity for each sensor** says when ws2m last heard from it, also once the sensor is offline. It's disabled at first: enable it on the sensor's device page. Without Home Assistant, the time is on `<self_topic_root>/sensor/<mac>/last_seen`.
+
+### Deprecated
+
+- **The attributes that repeat a sensor's whole message on each of its entities go away in 5.0.** Battery, signal strength, temperatures and the time of the last message each have an entity of their own, which your automations and templates should use instead. The MQTT message itself stays. [What replaces which attribute](https://github.com/raetha/wyzesense2mqtt/blob/main/README.md#attributes-that-go-away-in-50).
+
+### Fixed
+
+- **A missed opening or closing of a door or window corrects itself** with the contact sensor's next regular message, within hours, instead of staying wrong until it's next used. That message also gives the state after a restart of Home Assistant. In MQTT, it now has a `state` as well.
+- **Climate sensors that measure in °C show the right temperature.** Some send °C and some °F, and ws2m took all of them for °F, so 21 °C was shown as 21 °F. It now tells them apart by the sensor's chip temperature. This hasn't been tried on a sensor: if yours shows a wrong temperature, please [tell us](https://github.com/raetha/wyzesense2mqtt/issues). Thanks to @HclX, whose captures show it.
+- **Remote bridge: a remote finds its hub by itself.** The search never worked, so each remote needed `WS2M_HUB_URL`.
+- **Remote bridge: a remote that found its hub by itself looks for it again when the hub's address changes.** It only accepts the hub it's paired with, and doesn't send its token to another one. The hub announces its new address within a minute. A remote with `WS2M_HUB_URL` set keeps to that address.
+- **Remote bridge: a remote stops right away** when its container is stopped or updated, instead of being killed after 10 seconds.
+
 ## [4.1.1] - 2027-01-01
 
 Reads the keypad's messages correctly, gives PINs, remotes and `config.yaml` safer defaults, and fixes sensors and dongles that were shown as offline without a reason.

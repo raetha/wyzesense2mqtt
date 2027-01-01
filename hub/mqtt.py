@@ -17,6 +17,7 @@ are appended to every sensor regardless of type:
                                                   battery/battery_voltage
                                                   (battery entities omitted
                                                   for chime — no battery)
+  _build_last_seen_components(topic, hub)      — when it was last heard from
   _build_sensor_action_components(mac, topic)  — remove button
   _build_sensor_config_components(mac, sensor, mac_topic) — name/class/invert
 
@@ -89,6 +90,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import paho.mqtt.client as mqtt
 from config import get_migration_value, set_migration_value
@@ -430,6 +432,24 @@ def _build_diagnostic_components(sensor_type: str) -> dict:
             "entity_category": "diagnostic",
         }
     return components
+
+
+def _build_last_seen_components(mac_topic: str, hub_status: str) -> dict:
+    """When ws2m last heard from the sensor.
+
+    Available for as long as the hub runs, so that it still says when after the sensor is lost.
+    """
+    return {
+        "last_seen": {
+            "platform": "sensor",
+            "name": "Last seen",
+            "device_class": "timestamp",
+            "state_topic": f"{mac_topic}/last_seen",
+            "availability": [{"topic": hub_status}],
+            "entity_category": "diagnostic",
+            "enabled_by_default": False,
+        },
+    }
 
 
 def _build_sensor_action_components(sensor_mac: str, remove_topic: str) -> dict:
@@ -1004,6 +1024,7 @@ def clear_sensor_state_topics(
 
     Covers:
       - The sensor's primary data topic and status topic
+      - The time it was last seen
       - Config entity state topics common to all sensors (sensor_name,
         device_class, invert_state, pin_count)
       - Chime number state topics (ring_id, volume, repeat_count) when
@@ -1015,7 +1036,7 @@ def clear_sensor_state_topics(
     mac_topic = f"{cfg['self_topic_root']}/sensor/{sensor_mac}"
     _publish(client, logger, f"{mac_topic}/status", None, wait=wait, qos=QOS_STATUS, retain=RETAIN_STATUS)
     _publish(client, logger, mac_topic, None, wait=wait)
-    for suffix in ["sensor_name", "device_class", "invert_state", "pin_count"]:
+    for suffix in ["last_seen", "sensor_name", "device_class", "invert_state", "pin_count"]:
         _publish(client, logger, f"{mac_topic}/{suffix}", None, wait=wait, qos=QOS_NUMBER, retain=RETAIN_NUMBER)
     if sensor_type == "chime":
         for suffix in ["ring_id", "volume", "repeat_count"]:
@@ -1411,11 +1432,12 @@ class MqttGateway:
           - ws2m/dongle/<mac>/status          — dongle connectivity
           - ws2m/hub/<hub_id>/status          — the hub itself
 
-        The payload's ``components`` block is assembled from four sources:
+        The payload's ``components`` block is assembled from five sources:
           1. The sensor-type-specific builder from _COMPONENT_BUILDERS
           2. _build_diagnostic_components() — universal diagnostic entities
-          3. _build_sensor_action_components() — universal action buttons
-          4. _build_sensor_config_components() — name/class/invert controls
+          3. _build_last_seen_components() — when it was last heard from
+          4. _build_sensor_action_components() — universal action buttons
+          5. _build_sensor_config_components() — name/class/invert controls
 
         All builders return fresh dicts, so the inject loop below can safely
         stamp common fields (unique_id, has_entity_name, value_template) into
@@ -1440,6 +1462,7 @@ class MqttGateway:
         else:
             components: dict = builder(sensor_mac, sensor, mac_topic)
         components.update(_build_diagnostic_components(sensor_type))
+        components.update(_build_last_seen_components(mac_topic, hub_status_topic(cfg, hub_id)))
         components.update(_build_sensor_action_components(sensor_mac, remove_topic))
         components.update(_build_sensor_config_components(sensor_mac, sensor, mac_topic))
 
@@ -1497,6 +1520,17 @@ class MqttGateway:
 
         # Publish initial config entity states
         self._publish_sensor_config_states(sensor_mac, sensor, wait=wait)
+
+    def publish_last_seen(self, sensor_mac: str, last_seen: float, wait: bool = True) -> None:
+        """Publish when the sensor was last heard from; Home Assistant wants the time in ISO 8601."""
+        self.publish(
+            f"{self._config['self_topic_root']}/sensor/{sensor_mac}/last_seen",
+            datetime.fromtimestamp(last_seen, UTC).isoformat(timespec="seconds"),
+            is_json=False,
+            wait=wait,
+            qos=QOS_STATUS,
+            retain=RETAIN_STATUS,
+        )
 
     def _publish_sensor_config_states(self, sensor_mac: str, sensor: dict, wait: bool = True) -> None:
         """Publish current config entity states for a sensor to their state topics.

@@ -78,7 +78,7 @@ def main() -> None:
     data_dir = pathlib.Path(_env("WS2M_DATA_DIR", "/app/data") or "/app/data")
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    from remote import Remote, _discover_hub_via_mdns, _load_or_create_remote_id, load_saved_setting
+    from remote import HubFinder, Remote, _load_or_create_remote_id, load_saved_setting
 
     # Settings changed from HA are persisted under data_dir and used as the
     # default; env vars / CLI flags pin the value and take precedence.
@@ -98,14 +98,19 @@ def main() -> None:
 
     from frame_queue import InMemoryFrameQueue
 
-    hub_url = args.hub_url
-    if not hub_url:
+    finder = None
+    if not args.hub_url:
         logger.info("Discovering hub via mDNS...")
-        timeout = float(_env("WS2M_DISCOVERY_TIMEOUT", "30") or 30)
-        preferred_hub_id = _env("WS2M_HUB_ID")
-        hub_url = _discover_hub_via_mdns(timeout=timeout, preferred_hub_id=preferred_hub_id, logger=logger)
-        if not hub_url:
-            logger.error("mDNS discovery timed out — set WS2M_HUB_URL to connect directly")
+        finder = HubFinder(
+            data_dir,
+            timeout=float(_env("WS2M_DISCOVERY_TIMEOUT", "30") or 30),
+            hub_id=_env("WS2M_HUB_ID"),
+            logger=logger,
+        )
+        try:
+            finder.find()
+        except RuntimeError as err:
+            logger.error(err)
             sys.exit(1)
 
     # Load or create the stable remote UUID (unless overridden via env/flag)
@@ -117,7 +122,8 @@ def main() -> None:
     queue_max_frames = int(_env("WS2M_QUEUE_MAX_FRAMES", "500") or 500)
 
     remote = Remote(
-        hub_url=hub_url,
+        hub_url=args.hub_url,
+        finder=finder,
         remote_id=remote_id,
         data_dir=data_dir,
         device=dongle,

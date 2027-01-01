@@ -258,7 +258,35 @@ def test_sensor_event_heartbeat():
     # raw=65, switch (3V): voltage=65/32.0=2.03V; below v_min 2.4V → 0%
     assert ev.battery_voltage == pytest.approx(2.03125, abs=0.001)
     assert ev.signal_strength == -40
+
+
+@pytest.mark.parametrize(
+    ("sensor_type", "state", "expected"),
+    [
+        (0x01, 0, "closed"),
+        (0x01, 1, "open"),
+        (0x0E, 1, "open"),
+        (0x0E, 7, None),
+        (0x02, 1, None),  # the byte means something else for motion and leak sensors
+        (0x0F, 1, None),
+        (0x03, 1, None),
+    ],
+)
+def test_heartbeat_state_is_only_used_for_contact_sensors(sensor_type, state, expected):
+    from dongle_protocol import SensorEvent
+
+    ev = SensorEvent.from_packet(make_alarm_payload(event=0xA1, sensor_type=sensor_type, state=state))
+    assert ev.event == "status"
+    assert getattr(ev, "state", None) == expected
+
+
+def test_heartbeat_of_unknown_age_has_no_state():
+    """The dongle's clock wasn't set yet, so a remote may be replaying an old one."""
+    from dongle_protocol import SensorEvent
+
+    ev = SensorEvent.from_packet(make_alarm_payload(event=0xA1, state=1, timestamp_ms=5000))
     assert not hasattr(ev, "state")
+    assert SensorEvent.from_packet(make_alarm_payload(state=1, timestamp_ms=5000)).state == "open"
 
 
 def test_sensor_event_v2_contact_open():
@@ -321,7 +349,7 @@ def test_sensor_event_climate():
     assert ev.mac == "CCCCCCCC"
     assert ev.event == "status"
     assert ev.sensor_type == "climate"
-    assert ev.temperature == "22.50"
+    assert ev.temperature == "72.50"  # °C beside a chip at 18 °C, given in °F
     assert ev.humidity == 55
     # raw=90, climate (CR2450 3V): voltage=90/32.0=2.8125V; range 2.4–3.2V → ~52%
     assert ev.battery_voltage == pytest.approx(2.8125, abs=0.001)
@@ -333,7 +361,41 @@ def test_sensor_event_climate_temp_decimal():
 
     payload = make_climate_payload(temp_hi=18, temp_lo=75)
     ev = SensorEvent.from_packet(payload)
-    assert ev.temperature == "18.75"
+    assert ev.temperature == "65.75"
+
+
+@pytest.mark.parametrize(
+    ("die_temp", "reading", "fahrenheit"),
+    [
+        # °C: captured by HclX/wyzesense2mqtt-rs
+        (21, (21, 46), "70.63"),
+        (24, (24, 6), "75.31"),
+        (24, (25, 9), "77.16"),
+        (24, (25, 60), "78.08"),
+        # °F: the reading of #85, which came without the chip temperature
+        (29, (85, 45), "85.45"),
+        (21, (70, 0), "70.00"),
+        (0, (32, 0), "32.00"),
+        (-15, (5, 0), "5.00"),
+        # the chip is some degrees off, and the units still can't be confused
+        (28, (21, 0), "69.80"),
+        (28, (70, 0), "70.00"),
+        (8, (0, 50), "32.90"),
+        (45, (104, 0), "104.00"),
+    ],
+)
+def test_climate_unit_is_told_by_the_chip_temperature(die_temp, reading, fahrenheit):
+    from dongle_protocol import SensorEvent
+
+    payload = make_climate_payload(die_temp=die_temp & 0xFF, temp_hi=reading[0], temp_lo=reading[1])
+    assert SensorEvent.from_packet(payload).temperature == fahrenheit
+
+
+def test_leak_sensor_temperature_stays_in_celsius():
+    from dongle_protocol import SensorEvent
+
+    payload = make_climate_payload(sensor_type=0x03, die_temp=22, temp_hi=22, temp_lo=50)
+    assert SensorEvent.from_packet(payload).temperature == "22.50"
 
 
 # ---------------------------------------------------------------------------

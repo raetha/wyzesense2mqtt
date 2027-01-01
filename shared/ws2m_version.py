@@ -2,7 +2,7 @@
 
 import os
 
-VERSION = "4.1.1"
+VERSION = "4.2.0"
 
-# What this image was built as, such as 4.1.1-dev.2 for a test build (set by the Dockerfiles).
+# What this image was built as, such as 4.2.0-dev.2 for a test build (set by the Dockerfiles).
 BUILD = os.environ.get("WS2M_BUILD") or VERSION

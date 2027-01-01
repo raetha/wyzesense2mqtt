@@ -9,9 +9,11 @@ import pathlib
 import socket
 import threading
 import time
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
+import websockets.sync.server
 import yaml
 from simulated_dongle import FakeBroker, SimulatedDongle
 
@@ -80,12 +82,16 @@ def start_hub(tmp_config_dir, monkeypatch):
         wait_for(lambda b=bridge: all(w._stopped for w in b._workers), "the hub to stop")
 
 
-@pytest.fixture()
-def hub_with_remote(start_hub, remote_module, tmp_path, monkeypatch):
-    """A hub with a dongle of its own, and a remote that has just been adopted."""
+def free_port() -> int:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+        return free.getsockname()[1]
+
+
+@pytest.fixture()
+def hub_with_remote(start_hub, remote_module, tmp_path, monkeypatch):
+    """A hub with a dongle of its own, and a remote that found it by mDNS and has just been adopted."""
+    port = free_port()
     local, relayed = SimulatedDongle("LOCALDGL", ["LOCALSEN"]), SimulatedDongle("REMOTDGL", ["REMOTSEN"])
     bridge, broker = start_hub([local], hub_ws_enabled=True, hub_ws_port=port, hub_ws_mdns=False)
     wait_for(lambda: bridge._ws_listener._server, "the listener")
@@ -97,8 +103,15 @@ def hub_with_remote(start_hub, remote_module, tmp_path, monkeypatch):
 
     monkeypatch.setattr(remote_module.DongleRelay, "_open_hid", _open)
     monkeypatch.setattr(remote_module, "find_all_dongle_devices", lambda: ["/sim/remote"])
+    monkeypatch.setattr(
+        remote_module,
+        "_discover_hub_via_mdns",
+        lambda timeout, hub_id, *_: (f"ws://127.0.0.1:{bridge._config['hub_ws_port']}", bridge._hub_id),
+    )
+    finder = remote_module.HubFinder(tmp_path / "remote")
+    finder.find()
     remote = remote_module.Remote(
-        hub_url=f"ws://127.0.0.1:{port}",
+        finder=finder,
         remote_id="test-remote",
         data_dir=tmp_path / "remote",
         reconnect_delay_initial=0.2,
@@ -142,6 +155,36 @@ def test_remote_reconnects_and_its_sensors_are_not_orphaned(hub_with_remote):
     wait_for(lambda: broker.seen("ws2m/sensor/REMOTSEN", '"state": "closed"', after=start), "events after it")
     bridge._sweep_orphaned_sensors()
     assert "stale_since" not in bridge._registry.state["REMOTSEN"]
+
+
+def test_remote_follows_its_hub_and_keeps_its_token_from_another(hub_with_remote, tmp_path):
+    bridge, broker, _local, relayed = hub_with_remote
+    assert (tmp_path / "remote" / "hub_id").read_text() == bridge._hub_id
+    bridge._remote_pairing_expires = 0  # so that only its token lets the remote back in
+    switch = f"ws2m/hub/{bridge._hub_id}/ws_enabled/set"
+    old_port = bridge._config["hub_ws_port"]
+    broker.send(switch, "false")
+
+    received, visits = [], []
+
+    def other_hub(ws):
+        visits.append(ws)
+        received.extend(ws)
+
+    def say_who(_connection, _request, response):
+        response.headers["WS2M-Hub-ID"] = "another-hub"
+
+    with websockets.sync.server.serve(other_hub, "127.0.0.1", old_port, process_response=say_who) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        wait_for(lambda: visits, "the remote to try the old address")
+        bridge._config["hub_ws_port"] = free_port()
+        start = len(broker.messages)
+        broker.send(switch, "true")
+        wait_for(lambda: broker.seen("ws2m/dongle/REMOTDGL/status", "online", after=start), "the remote dongle")
+        server.shutdown()
+    assert received == []
+    relayed.alarm("REMOTSEN", state=1)
+    wait_for(lambda: broker.seen("ws2m/sensor/REMOTSEN", '"state": "open"', after=start), "events")
 
 
 def test_remotes_stay_paired_while_the_listener_is_off(hub_with_remote):
@@ -235,6 +278,41 @@ def test_failed_pairing_ends_the_scan(start_hub, monkeypatch):
     broker.send("ws2m/dongle/LOCALDGL/scan", "scan")
     wait_for(lambda: dongle.scanning, "the scan")
     wait_for(lambda: not dongle.scanning, "the end of the scan")
+
+
+def test_heartbeat_corrects_a_missed_event_but_not_a_newer_one(start_hub):
+    dongle = SimulatedDongle("LOCALDGL", ["LOCALSEN"])
+    _bridge, broker = start_hub([dongle])
+    now = int(time.time() * 1000)
+    topic = "ws2m/sensor/LOCALSEN"
+
+    def publishes(text: str, send, **fields) -> str:
+        start = len(broker.messages)
+        send("LOCALSEN", **fields)
+        wait_for(lambda: broker.seen(topic, text, after=start), text)
+        return broker.last(topic)
+
+    publishes('"state": "open"', dongle.alarm, state=1, timestamp_ms=now - 60_000)
+    publishes('"state": "closed"', dongle.heartbeat, state=0, timestamp_ms=now - 30_000)
+    publishes('"state": "open"', dongle.alarm, state=1, timestamp_ms=now - 20_000)
+    replayed = publishes('"battery"', dongle.heartbeat, state=0, timestamp_ms=now - 30_000)
+    assert '"state"' not in replayed
+
+
+def test_last_seen_is_when_the_sensor_was_heard_from(start_hub):
+    dongle = SimulatedDongle("LOCALDGL", ["LOCALSEN", "SILENTSN", "KPADKPAD"])
+    before = datetime.now(UTC).replace(microsecond=0)
+    _bridge, broker = start_hub([dongle], sensors={"SILENTSN": {"sensor_type": "switch"}})
+    dongle.heartbeat("LOCALSEN", timestamp_ms=5000)
+    dongle.keypad("KPADKPAD")
+    for mac in ("LOCALSEN", "KPADKPAD"):
+        wait_for(lambda m=mac: broker.last(f"ws2m/sensor/{m}/last_seen"), f"the time for {mac}")
+        seen = datetime.fromisoformat(broker.last(f"ws2m/sensor/{mac}/last_seen"))
+        assert before <= seen <= datetime.now(UTC)
+    assert broker.last("homeassistant/device/ws2m_sensor_SILENTSN/config")
+    assert broker.last("ws2m/sensor/SILENTSN/last_seen") is None
+    broker.send("ws2m/dongle/LOCALDGL/remove", "LOCALSEN")
+    assert broker.last("ws2m/sensor/LOCALSEN/last_seen") == ""
 
 
 def test_sensor_stays_online_when_the_dongle_clock_is_wrong(start_hub):

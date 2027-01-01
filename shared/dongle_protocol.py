@@ -153,6 +153,17 @@ def _checksum(data: bytes) -> int:
     return sum(data) & 0xFFFF
 
 
+def _climate_fahrenheit(reading: float, die_temp: int) -> float:
+    """Return a climate sensor's reading in °F.
+
+    Sensors send °C or °F without saying which.  The chip is about as warm as the air around it, and
+    the two units are at least 17 °C apart for any reading, so the closer one is the sensor's.
+    """
+    if abs(reading - die_temp) < abs((reading - 32) / 1.8 - die_temp):
+        return reading * 1.8 + 32
+    return reading
+
+
 # ---------------------------------------------------------------------------
 # Protocol constants
 # ---------------------------------------------------------------------------
@@ -202,6 +213,9 @@ _BINARY_SENSOR_STATES: dict[int, tuple[str, str]] = {
     SENSOR_TYPE_MOTION_V2: ("inactive", "active"),
     SENSOR_TYPE_LEAK: ("dry", "wet"),
 }
+
+# Their heartbeats carry the current state; those of other sensors don't (protocol.md §5.2)
+_CONTACT_SENSORS = (SENSOR_TYPE_SWITCH, SENSOR_TYPE_SWITCH_V2)
 
 # Event type bytes in the HID packet stream
 _EVENT_HEARTBEAT = 0xA1
@@ -528,10 +542,13 @@ class SensorEvent:
 
     @classmethod
     def _parse_heartbeat(cls, mac: str, event: int, sensor_type: int, timestamp: float, data: bytes) -> "SensorEvent":
-        die_temp, battery_raw, _, _, _state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
+        die_temp, battery_raw, _, _, state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
         if sensor_type not in SENSOR_TYPE_NAMES:
             _logger.warning("Unknown sensor type in heartbeat: 0x%02X", sensor_type)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
+        fields = {}
+        if sensor_type in _CONTACT_SENSORS and state < len(_BINARY_SENSOR_STATES[sensor_type]):
+            fields["state"] = _BINARY_SENSOR_STATES[sensor_type][state]
         return cls(
             "status",
             mac,
@@ -540,6 +557,7 @@ class SensorEvent:
             battery_raw=battery_raw,
             die_temp=die_temp,
             signal_strength=signal_strength,
+            **fields,
         )
 
     @classmethod
@@ -552,7 +570,9 @@ class SensorEvent:
         if sensor_type not in (SENSOR_TYPE_CLIMATE, SENSOR_TYPE_LEAK):
             _logger.warning("Unexpected sensor type 0x%02X for climate event 0x%02X", sensor_type, event)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
-        temperature = f"{temp_hi + (temp_lo / 100.0):.2f}"
+        temperature = temp_hi + (temp_lo / 100.0)
+        if sensor_type == SENSOR_TYPE_CLIMATE:
+            temperature = _climate_fahrenheit(temperature, die_temp)
         return cls(
             "status",
             mac,
@@ -561,7 +581,7 @@ class SensorEvent:
             battery_raw=battery_raw,
             die_temp=die_temp,
             signal_strength=signal_strength,
-            temperature=temperature,
+            temperature=f"{temperature:.2f}",
             humidity=humidity,
         )
 
@@ -676,7 +696,8 @@ class SensorEvent:
         data = data[18:]
         timestamp /= 1000.0
         now = time.time()
-        if not _EARLIEST_PLAUSIBLE_TIME <= timestamp <= now + _MAX_CLOCK_AHEAD_S:
+        time_known = _EARLIEST_PLAUSIBLE_TIME <= timestamp <= now + _MAX_CLOCK_AHEAD_S
+        if not time_known:
             timestamp = now
         try:
             mac = mac_bytes.decode("ascii")
@@ -684,7 +705,11 @@ class SensorEvent:
             _logger.warning("Non-ASCII MAC in v1 packet: %s", bytes_to_hex(mac_bytes))
             mac = mac_bytes.decode("latin-1")
         parser = _EVENT_PARSERS.get(event, cls._parse_unknown)
-        return parser(mac, event, sensor_type, timestamp, data)
+        parsed = parser(mac, event, sensor_type, timestamp, data)
+        if event == _EVENT_HEARTBEAT and not time_known:
+            # It may be a remote's replay of an old one, whose state mustn't undo a newer event's.
+            vars(parsed).pop("state", None)
+        return parsed
 
     @classmethod
     def from_packet_v2(cls, data: bytes) -> "SensorEvent":

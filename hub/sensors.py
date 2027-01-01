@@ -160,9 +160,13 @@ DEVICE_CLASS_OPTIONS: dict[str, list[str]] = {
     "motionv2": ["motion", "occupancy"],
 }
 
+# How far ahead a time may be before it's taken for a clock that was wrong
+_MAX_CLOCK_AHEAD_S = 300
+
 
 def _default_state_entry() -> dict:
-    return {"last_seen": time.time(), "online": True}
+    # "heard": whether last_seen is the time of a message, and not just where the offline timeout starts.
+    return {"last_seen": time.time(), "online": True, "heard": False}
 
 
 class SensorRegistry:
@@ -411,6 +415,16 @@ class SensorRegistry:
                 self.state[mac] = _default_state_entry()
             if dongle_mac and not self.state[mac].get("dongle"):
                 self.state[mac]["dongle"] = dongle_mac
+
+    def is_newest_state(self, mac: str, timestamp: float) -> bool:
+        """Return whether a state from *timestamp* is at least as new as any seen before, and remember it."""
+        with self._lock:
+            entry = self.state[mac]
+            newest = entry.get("state_time", 0)
+            if timestamp < newest <= time.time() + _MAX_CLOCK_AHEAD_S:
+                return False
+            entry["state_time"] = timestamp
+            return True
 
     def prune_state_for_dongle(self, dongle_mac: str, linked_macs: list[str]) -> None:
         """Remove state entries owned by *dongle_mac* for sensors not in *linked_macs*.

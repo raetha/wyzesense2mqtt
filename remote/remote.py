@@ -25,7 +25,8 @@ Per-relay startup sequence
    b. Send auth JSON; receive auth_ok or auth_token (adoption).
    c. Replay buffered frames (empty on first connect).
    d. Start two threads: dongle→hub and hub→dongle.
-   e. On disconnect, wait with exponential backoff, then reconnect.
+   e. On disconnect, wait with exponential backoff, then reconnect.  After a
+      few failures, look for a hub that was found by mDNS again.
 
 All relays share the remote_id and hub token.  When no token exists yet the
 first relay is started alone so hub adoption happens exactly once; the rest
@@ -175,14 +176,14 @@ def _discover_hub_via_mdns(
     timeout: float = 30.0,
     preferred_hub_id: str | None = None,
     logger: logging.Logger | None = None,
-) -> str | None:
-    """Discover the ws2m hub WebSocket URL via mDNS.
+    stop: threading.Event | None = None,
+) -> tuple[str, str] | None:
+    """Discover the ws2m hub via mDNS; return its WebSocket URL and hub ID.
 
-    Browses for _ws2m._tcp.local. services and returns the first matching
-    ws://<address>:<port> URL.  If preferred_hub_id is set, prefers the service
-    whose hub_id property matches; otherwise returns the first service found.
+    Browses for _ws2m._tcp.local. services and returns the first one, or with
+    preferred_hub_id, only one whose hub_id property is that.
 
-    Returns None on timeout or if zeroconf is not installed.
+    Returns None on timeout, when *stop* is set, or if zeroconf is not installed.
     """
     log = logger or logging.getLogger("ws2m.remote")
     try:
@@ -197,12 +198,12 @@ def _discover_hub_via_mdns(
 
     SERVICE_TYPE = "_ws2m._tcp.local."
     found_event = threading.Event()
-    found_url: list[str] = []
+    found: list[tuple[str, str]] = []
 
-    def _on_service_state_change(zeroconf_inst, service_type, name, state_change):
+    def _on_service_state_change(zeroconf, service_type, name, state_change):
         if state_change is not ServiceStateChange.Added:
             return
-        info = zeroconf_inst.get_service_info(service_type, name)
+        info = zeroconf.get_service_info(service_type, name)
         if info is None:
             return
         props = {
@@ -226,17 +227,79 @@ def _discover_hub_via_mdns(
             addr = info.server.rstrip(".")
         url = f"ws://{addr}:{info.port}"
         log.info(f"Found hub at {url}")
-        found_url.append(url)
+        found.append((url, hub_id_prop))
         found_event.set()
 
     zc = _zc.Zeroconf()
     try:
         _browser = ServiceBrowser(zc, SERVICE_TYPE, handlers=[_on_service_state_change])
-        found_event.wait(timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while not found_event.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic()))):
+            if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+                break
     finally:
         zc.close()
 
-    return found_url[0] if found_url else None
+    return found[0] if found else None
+
+
+class HubFinder:
+    """Finds the hub by mDNS, and again when it has moved.  Not used when the hub's URL is configured.
+
+    One is shared by all relays.  Once the remote is paired, only the hub with the ID saved then is
+    looked for, so that no other one gets to see its token.
+    """
+
+    def __init__(
+        self,
+        data_dir: pathlib.Path,
+        *,
+        timeout: float = 30.0,
+        hub_id: str | None = None,
+        logger: logging.Logger | None = None,
+    ):
+        self._data_dir = data_dir
+        self._timeout = timeout
+        self._configured_id = hub_id or None
+        self._logger = (logger or logging.getLogger("ws2m")).getChild("finder")
+        self._lock = threading.Lock()
+        self._searched_at = 0.0
+        self._stop = threading.Event()
+        self.hub: tuple[str, str] | None = None  # (URL, hub ID)
+
+    def paired_id(self) -> str | None:
+        """Return the ID of the hub this remote has a token for, if it's known."""
+        has_token = os.environ.get("WS2M_HUB_TOKEN") or load_saved_setting(self._data_dir, "hub_token")
+        return load_saved_setting(self._data_dir, "hub_id") if has_token else None
+
+    def find(self) -> None:
+        """Find the hub at the start.  Raises RuntimeError if there is none to use."""
+        paired = self.paired_id()
+        another = f"To pair it with another hub, delete hub_token and hub_id from {self._data_dir}"
+        if paired and self._configured_id and self._configured_id != paired:
+            raise RuntimeError(
+                f"WS2M_HUB_ID is {self._configured_id}, but this remote is paired with {paired}. {another}"
+            )
+        self.hub = self._search(paired or self._configured_id)
+        if self.hub is None:
+            which = f"hub {paired}, which this remote is paired with. {another}" if paired else "a hub"
+            raise RuntimeError(f"mDNS discovery did not find {which}. Set WS2M_HUB_URL to connect directly")
+
+    def find_again(self, tried: tuple[str, str]) -> bool:
+        """Look for the hub after *tried* stopped working; return whether it's now somewhere else."""
+        asked_at = time.monotonic()
+        with self._lock:
+            if self.hub == tried and self._searched_at < asked_at:  # else another relay just did
+                self._logger.info("Looking for the hub again via mDNS")
+                self.hub = self._search(self.paired_id() or self._configured_id or tried[1]) or tried
+                self._searched_at = time.monotonic()
+            return self.hub != tried
+
+    def _search(self, hub_id: str | None) -> tuple[str, str] | None:
+        return _discover_hub_via_mdns(self._timeout, hub_id, self._logger, self._stop)
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +317,9 @@ class DongleRelay:
     Parameters
     ----------
     hub_url:
-        Hub WebSocket URL, e.g. ``ws://192.168.1.10:8765``.
+        Hub WebSocket URL, e.g. ``ws://192.168.1.10:8765``, or None with a *finder*.
+    finder:
+        A :class:`HubFinder` that has found the hub; used in place of *hub_url*.
     remote_id:
         Stable UUID for this remote; shared by all relays of one remote.
     data_dir:
@@ -282,10 +347,14 @@ class DongleRelay:
         Parent logger; a per-device child is created internally.
     """
 
+    # Connections that may fail before looking for a hub found by mDNS at another address
+    FAILURES_BEFORE_LOOKING = 3
+
     def __init__(
         self,
         *,
-        hub_url: str,
+        hub_url: str | None = None,
+        finder: HubFinder | None = None,
         remote_id: str,
         data_dir: pathlib.Path,
         device: str = "auto",
@@ -297,6 +366,8 @@ class DongleRelay:
         logger: logging.Logger | None = None,
     ):
         self._hub_url = hub_url
+        self._finder = finder
+        self._hub_id: str | None = None  # of the hub this relay is connected to, if known
         self._remote_id = remote_id
         self._data_dir = data_dir
         self._device = device
@@ -365,7 +436,13 @@ class DongleRelay:
         token_file.touch(mode=0o600)
         token_file.chmod(0o600)
         token_file.write_text(token)
+        (self._data_dir / "hub_id").unlink(missing_ok=True)  # of the hub that the previous token was for
         self._logger.info("Adopted by hub. Token saved to %s", token_file)
+
+    def _remember_hub(self) -> None:
+        """Save which hub the token is for."""
+        if self._hub_id and load_saved_setting(self._data_dir, "hub_id") != self._hub_id:
+            save_setting(self._data_dir, "hub_id", self._hub_id, self._logger)
 
     # ------------------------------------------------------------------
     # HID device
@@ -420,20 +497,37 @@ class DongleRelay:
 
     def _connection_loop(self) -> None:
         delay = self._reconnect_delay_initial
+        failures = 0
         while not self._stop.is_set():
+            hub = self._finder.hub if self._finder else None
+            if hub:
+                self._hub_url = hub[0]
             try:
                 self._logger.info(f"Connecting to hub: {self._hub_url}")
-                self._connect_and_forward()
+                self._connect_and_forward(hub[1] if hub else None)
                 delay = self._reconnect_delay_initial  # reset after clean session
+                failures = 0
             except KeyboardInterrupt:
                 raise
             except Exception as exc:
                 self._logger.warning(f"Connection lost: {exc}  (retry in {delay:.0f}s)")
+                failures += 1
+                if hub and failures >= self.FAILURES_BEFORE_LOOKING and self._finder.find_again(hub):
+                    delay = self._reconnect_delay_initial
+                    failures = 0
+                    continue
             self._stop.wait(delay)
             delay = min(delay * 2, self._reconnect_delay_max)
 
-    def _connect_and_forward(self) -> None:
+    def _connect_and_forward(self, found_id: str | None = None) -> None:
         with websockets.sync.client.connect(self._hub_url, open_timeout=10) as ws:
+            # Hubs before 4.2.0 don't say who they are; then it's whom mDNS found at this address.
+            self._hub_id = ws.response.headers.get("WS2M-Hub-ID") or found_id
+            paired = self._finder.paired_id() if self._finder else None
+            if paired and self._hub_id != paired:
+                raise RuntimeError(
+                    f"{self._hub_url} is now hub {self._hub_id}, and this remote is paired with {paired}"
+                )
             self._authenticate(ws)
             self._logger.info("Authenticated; forwarding frames")
             self._bidirectional_forward(ws)
@@ -485,6 +579,7 @@ class DongleRelay:
             ws.send(json.dumps({"type": "replay_done"}))
         self._queue.clear()
 
+        self._remember_hub()
         self._fresh_start = False
         self.authenticated.set()
 
@@ -646,7 +741,7 @@ class Remote:
 
     Parameters
     ----------
-    hub_url, remote_id, data_dir, handshake_frame_count,
+    hub_url, finder, remote_id, data_dir, handshake_frame_count,
     reconnect_delay_initial, reconnect_delay_max:
         Passed through to every relay.
     device:
@@ -671,7 +766,8 @@ class Remote:
     def __init__(
         self,
         *,
-        hub_url: str,
+        hub_url: str | None = None,
+        finder: HubFinder | None = None,
         remote_id: str,
         data_dir: pathlib.Path,
         device: str = "auto",
@@ -682,6 +778,7 @@ class Remote:
         logger: logging.Logger | None = None,
     ):
         self._hub_url = hub_url
+        self._finder = finder
         self._remote_id = remote_id
         self._data_dir = data_dir
         self._device = device
@@ -735,6 +832,7 @@ class Remote:
     def _make_relay(self, path: str) -> DongleRelay:
         return DongleRelay(
             hub_url=self._hub_url,
+            finder=self._finder,
             remote_id=self._remote_id,
             data_dir=self._data_dir,
             device=path,
@@ -779,6 +877,7 @@ class Remote:
         try:
             self._health_loop()
         finally:
+            self.stop()  # a signal ends the health loop only
             for t in threads:
                 t.join()
 
@@ -842,5 +941,7 @@ class Remote:
     def stop(self) -> None:
         """Signal all relays and the health loop to exit gracefully."""
         self._stop.set()
+        if self._finder:
+            self._finder.stop()
         for relay in self._relays:
             relay.stop()

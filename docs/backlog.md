@@ -8,9 +8,9 @@ This is not a roadmap or a commitment to a version; items get pulled from here i
 
 ## Reliability and Home Assistant
 
-### Every entity carries the whole message as attributes
+### Remove the attributes that repeat the whole message (5.0)
 
-`json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes.
+`json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes. 4.2 announced the removal and added "Last seen"; 5.0 removes `json_attributes_topic`, the README section about it, and mentions of it in `ha-mqtt-compliance.md`. The MQTT message stays.
 
 ### Discovery is only checked against Home Assistant by hand
 
@@ -20,17 +20,13 @@ Letting a real Home Assistant take in every payload finds what it refuses: the k
 
 The Wyze Hub answers each button, PIN entry and motion ([protocol.md §7.1](protocol.md#71-keypad-reply-0x5353)); that's how a keypad knows the alarm's state and asks for a PIN. ws2m only passes the state on when it changes. **Possible approach:** remember the last state from the command topic and answer as the Hub does; HclX/wyzesense2mqtt-rs does, and passes the PIN to Home Assistant for the alarm to check. **Needs** someone with a keypad.
 
-### A missed open or close stays wrong until the next one
+### A remote can replay an old event after a newer one
 
-According to HclX/wyzesense2mqtt-rs, a contact sensor's heartbeat carries its current state, which ws2m ignores. Using it would correct a lost message within hours. Not for motion and leak sensors, whose heartbeats mean something else there.
-
-### A remote that found its hub by mDNS doesn't look again
-
-It keeps the address from its start. If the hub's address changes, the remote needs a restart. **Possible approach:** discover again after some failed connections.
+After a dropped connection, a remote sends the first 10 frames of that connection again, however old (`frame_queue.py`: they're taken for the dongle's start-up). With only a few sensors, those include events, so a door can show an old state until its next message. Since 4.2 an old heartbeat can't do that, but an old alarm can. **Possible approach:** tell start-up replies from events by their command instead of counting frames. Comparing timestamps as for heartbeats would drop real alarms when the dongle's clock is set back.
 
 ### Climate sensors below 0 °F
 
-The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it. The unit is also in doubt: #85 has °F, while HclX/wyzesense2mqtt-rs documents °C with a capture that reads 21.46.
+The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it. The unit is told by the chip temperature, which hasn't been checked against a sensor that sends °F.
 
 ---
 
