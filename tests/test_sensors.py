@@ -814,3 +814,14 @@ def test_a_sensor_without_state_can_be_orphaned(tmp_config_dir):
     assert r.stale_macs(3600) == ["AAAAAAAA"]
     r.set_owner("AAAAAAAA", "DONGLE01")
     assert r.stale_macs(3600) == []
+
+
+def test_a_clock_that_was_ahead_does_not_hold_back_later_states(tmp_config_dir):
+    from sensors import SensorRegistry
+
+    r = SensorRegistry()
+    now = time.time()
+    r.state["AAAAAAAA"] = {"state_time": now + 86400 * 365}
+    assert r.is_newest_state("AAAAAAAA", now)
+    assert not r.is_newest_state("AAAAAAAA", now - 1)
+    assert r.is_newest_state("AAAAAAAA", now)

@@ -258,7 +258,35 @@ def test_sensor_event_heartbeat():
     # raw=65, switch (3V): voltage=65/32.0=2.03V; below v_min 2.4V → 0%
     assert ev.battery_voltage == pytest.approx(2.03125, abs=0.001)
     assert ev.signal_strength == -40
+
+
+@pytest.mark.parametrize(
+    ("sensor_type", "state", "expected"),
+    [
+        (0x01, 0, "closed"),
+        (0x01, 1, "open"),
+        (0x0E, 1, "open"),
+        (0x0E, 7, None),
+        (0x02, 1, None),  # the byte means something else for motion and leak sensors
+        (0x0F, 1, None),
+        (0x03, 1, None),
+    ],
+)
+def test_heartbeat_state_is_only_used_for_contact_sensors(sensor_type, state, expected):
+    from dongle_protocol import SensorEvent
+
+    ev = SensorEvent.from_packet(make_alarm_payload(event=0xA1, sensor_type=sensor_type, state=state))
+    assert ev.event == "status"
+    assert getattr(ev, "state", None) == expected
+
+
+def test_heartbeat_of_unknown_age_has_no_state():
+    """The dongle's clock wasn't set yet, so a remote may be replaying an old one."""
+    from dongle_protocol import SensorEvent
+
+    ev = SensorEvent.from_packet(make_alarm_payload(event=0xA1, state=1, timestamp_ms=5000))
     assert not hasattr(ev, "state")
+    assert SensorEvent.from_packet(make_alarm_payload(state=1, timestamp_ms=5000)).state == "open"
 
 
 def test_sensor_event_v2_contact_open():
@@ -321,7 +349,7 @@ def test_sensor_event_climate():
     assert ev.mac == "CCCCCCCC"
     assert ev.event == "status"
     assert ev.sensor_type == "climate"
-    assert ev.temperature == "22.50"
+    assert ev.temperature == "72.50"  # °C beside a chip at 18 °C, given in °F
     assert ev.humidity == 55
     # raw=90, climate (CR2450 3V): voltage=90/32.0=2.8125V; range 2.4–3.2V → ~52%
     assert ev.battery_voltage == pytest.approx(2.8125, abs=0.001)
@@ -333,7 +361,41 @@ def test_sensor_event_climate_temp_decimal():
 
     payload = make_climate_payload(temp_hi=18, temp_lo=75)
     ev = SensorEvent.from_packet(payload)
-    assert ev.temperature == "18.75"
+    assert ev.temperature == "65.75"
+
+
+@pytest.mark.parametrize(
+    ("die_temp", "reading", "fahrenheit"),
+    [
+        # °C: captured by HclX/wyzesense2mqtt-rs
+        (21, (21, 46), "70.63"),
+        (24, (24, 6), "75.31"),
+        (24, (25, 9), "77.16"),
+        (24, (25, 60), "78.08"),
+        # °F: the reading of #85, which came without the chip temperature
+        (29, (85, 45), "85.45"),
+        (21, (70, 0), "70.00"),
+        (0, (32, 0), "32.00"),
+        (-15, (5, 0), "5.00"),
+        # the chip is some degrees off, and the units still can't be confused
+        (28, (21, 0), "69.80"),
+        (28, (70, 0), "70.00"),
+        (8, (0, 50), "32.90"),
+        (45, (104, 0), "104.00"),
+    ],
+)
+def test_climate_unit_is_told_by_the_chip_temperature(die_temp, reading, fahrenheit):
+    from dongle_protocol import SensorEvent
+
+    payload = make_climate_payload(die_temp=die_temp & 0xFF, temp_hi=reading[0], temp_lo=reading[1])
+    assert SensorEvent.from_packet(payload).temperature == fahrenheit
+
+
+def test_leak_sensor_temperature_stays_in_celsius():
+    from dongle_protocol import SensorEvent
+
+    payload = make_climate_payload(sensor_type=0x03, die_temp=22, temp_hi=22, temp_lo=50)
+    assert SensorEvent.from_packet(payload).temperature == "22.50"
 
 
 # ---------------------------------------------------------------------------
@@ -648,26 +710,29 @@ def test_keypad_sensor_type_name():
 
 
 @pytest.mark.parametrize(
-    ("state_byte", "packet"),
+    ("mac", "data", "packet"),
     [
-        (0x01, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 01 04 00"),
-        (0x04, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 04 01 00"),
+        ("77C066C0", "03 03 04 FF", "AA 55 53 11 53 37 37 43 30 36 36 43 30 E9 04 03 03 04 FF 05 6C"),
+        ("77C066C0", "09 00", "AA 55 53 0F 53 37 37 43 30 36 36 43 30 E9 02 09 00 04 68"),
+        ("77C0CE7F", "07 04", "AA 55 53 0F 53 37 37 43 30 43 45 37 46 E9 02 07 04 04 90"),
+        ("77C51779", "0B 02 04", "AA 55 53 10 53 37 37 43 35 31 37 37 39 E9 03 0B 02 04 04 70"),
     ],
 )
-def test_keypad_status_is_what_the_hub_sends(state_byte, packet):
+def test_keypad_reply_is_what_the_hub_sends(mac, data, packet):
+    """Captured from a Wyze Hub by HclX/wyzesense2mqtt-rs."""
     from dongle_protocol import Packet
 
-    assert Packet.send_keypad_status("KPADKPAD", state_byte).to_bytes()[:-2] == bytes.fromhex(packet)
+    assert Packet.keypad_reply(mac, bytes.fromhex(data)).to_bytes() == bytes.fromhex(packet)
 
 
-def test_keypad_status_waits_for_no_answer():
+def test_keypad_reply_waits_for_no_answer():
     """The dongle sends none, so waiting would hold up MQTT and report a failure each time."""
     from dongle_protocol import Dongle
 
     dongle = Dongle.__new__(Dongle)
     dongle._transport = MagicMock()
     started = time.monotonic()
-    dongle.send_keypad_status("KPADKPAD", 0x01)
+    dongle.send_keypad_reply("KPADKPAD", b"\x09\x00")
     assert time.monotonic() - started < 0.5
     dongle._transport.write.assert_called_once()
 

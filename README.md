@@ -7,6 +7,8 @@
 
 # WyzeSense to MQTT Gateway
 
+<img src="docs/images/ws2m-icon.svg" alt="" width="96" align="right">
+
 Configurable WyzeSense to MQTT Gateway intended for use with Home Assistant or other platforms that use the same MQTT discovery mechanisms. The gateway allows direct local access to [Wyze Sense](https://wyze.com/wyze-sense.html) products without the need for a Wyze Cam or cloud services. This project and its dependencies have no relation to Wyze Labs Inc.
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -114,7 +116,7 @@ The app's **Documentation** tab covers every option and what to check if somethi
 
 ### Test builds
 
-Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.1.1-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
+Each change that's ready for the next release is published as a test build: the images `ghcr.io/raetha/ws2m-hub:dev` and `ws2m-remote:dev`, or a fixed one such as `4.2.0-dev.1`. Set `IMAGE_TAG=dev` in `.env` and run `docker compose pull && docker compose up -d`; what's in it is under [Unreleased](https://github.com/raetha/wyzesense2mqtt/blob/dev/CHANGELOG.md). To go back, remove `IMAGE_TAG` and do the same. In Home Assistant, install the **WS2M Hub (devel)** app instead of WS2M Hub.
 
 ### Linux Systemd
 
@@ -129,7 +131,7 @@ The remote bridge lets the hub run on one machine (e.g. your Docker host or Home
 1. The **hub** runs with `hub_ws_enabled: true`. The hub advertises itself via mDNS (`_ws2m._tcp.local.`) so remotes on the same network segment can connect without any explicit URL configuration.
 2. The **remote** connects to the hub — automatically via mDNS, or explicitly via `WS2M_HUB_URL`. On first start it generates a stable UUID and attempts to adopt with the hub.
 3. **Adoption** — press the **Enable remote pairing** button on the hub device in HA (or publish any payload to `<self_topic_root>/hub/<uuid>/remote_pair`). The hub enters pairing mode for `hub_remote_pairing_seconds` seconds; the `<self_topic_root>/hub/<uuid>/remote_pairing` state shows `active`. The next unauthenticated remote that connects receives a unique token, saved on both sides.
-4. On subsequent connects the remote presents its token; the hub validates it. No further adoption steps are needed.
+4. On subsequent connects the remote presents its token; the hub validates it. No further adoption steps are needed. A remote that found its hub via mDNS also saves the hub's ID: when it can't connect, it looks for that hub again, which may have a new address, and never uses another one. To pair it with another hub, delete `hub_token` and `hub_id` from its data directory. With `WS2M_HUB_URL` set, it only ever tries that address.
 5. After a dropped connection, each dongle's relay replays the frames of the last 10 seconds (up to 500), so brief network disruptions do not lose sensor events. Adoption happens once per remote: the first dongle's connection obtains the token, and every dongle then shares it.
 
 ### Hub configuration
@@ -157,8 +159,8 @@ These settings are also on the hub device page in Home Assistant. A new port app
 |---|---|---|
 | `WS2M_HUB_URL` | *(auto)* | Hub WebSocket URL, e.g. `ws://192.168.1.10:8765`. Optional when hub and remote are on the same network and mDNS is available. |
 | `WS2M_DONGLE` | `auto` | HID device path (`/dev/hidraw0`), a directory of device nodes (`/dev/ws2m-dongles` — see the udev example), or `auto` to detect all matching dongles. |
-| `WS2M_DATA_DIR` | `/app/data` | Directory for persistent state (`remote_id`, `hub_token`). |
-| `WS2M_HUB_ID` | *(none)* | Preferred hub UUID when multiple hubs are discoverable via mDNS. |
+| `WS2M_DATA_DIR` | `/app/data` | Directory for persistent state (`remote_id`, `hub_token`, `hub_id`). |
+| `WS2M_HUB_ID` | *(none)* | UUID of the hub to pair with when multiple hubs are discoverable via mDNS. |
 | `WS2M_DISCOVERY_TIMEOUT` | `30` | mDNS discovery timeout in seconds. |
 | `WS2M_LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. Also adjustable live from the remote device page in HA. |
 
@@ -324,9 +326,26 @@ The **Keypad v2** (WSKP1) creates an `alarm_control_panel` entity, a `motion` bi
 
 The **Wyze Video Doorbell V1 Chime** (WCHIME1) creates a `button` entity to trigger playback and `number` entities for ring tone, volume, and repeat count. These settings are adjustable directly from the HA device page and are persisted to `sensors.yaml` automatically. It's a mains-powered accessory, so — unlike other sensor types — it does not get `battery`/`battery_voltage` diagnostic entities; it still gets signal strength and chip temperature.
 
-All entities become unavailable when ws2m stops, and a sensor's also when its dongle is lost or the sensor hasn't been heard from for hours. Without Home Assistant, `<self_topic_root>/hub/<uuid>/status` says `online` or `offline`; the broker sets it to `offline` if ws2m dies.
+Each sensor also has diagnostic entities that are disabled at first: signal strength, chip temperature, and **Last seen**, the time ws2m last heard from it. Enable them on the sensor's device page.
+
+All entities become unavailable when ws2m stops, and a sensor's also when its dongle is lost or the sensor hasn't been heard from for hours (except **Last seen**, which then still says when that was). Without Home Assistant, `<self_topic_root>/hub/<uuid>/status` says `online` or `offline`; the broker sets it to `offline` if ws2m dies.
 
 Discovery uses Home Assistant's device-based MQTT discovery format (one config topic per device, covering all of its entities). See [docs/ha-mqtt-compliance.md](docs/ha-mqtt-compliance.md) for the HA version this was last verified against and notes on the discovery schema and migrations.
+
+### Attributes that go away in 5.0
+
+Most entities of a sensor repeat its whole MQTT message as attributes. Home Assistant advises against attributes that keep changing, so 5.0 removes them. In automations, templates and dashboards, use these instead:
+
+| Attribute | Use instead |
+|---|---|
+| `battery`, `battery_voltage`, `signal_strength`, `temperature`, `humidity`, `probe_state` | The entity of that name |
+| `die_temp` | The **Chip temperature** entity |
+| `timestamp` | The **Last seen** entity |
+| `state`, `alarm_mode`, `motion` | The state of the contact, motion, leak or keypad entity |
+| `name`, `model`, `sw_version`, `hw_version`, `ws2m_version` | The device's page |
+| Anything else | An [MQTT sensor](https://www.home-assistant.io/integrations/sensor.mqtt/) of your own, with the topic `<self_topic_root>/sensor/<mac>` |
+
+The message on `<self_topic_root>/sensor/<mac>` stays as it is.
 
 ## Compatible Hardware
 ### Wyze Branded

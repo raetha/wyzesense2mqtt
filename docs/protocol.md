@@ -155,14 +155,16 @@ Used for V1 contact, motion, and climate sensors. 18-byte common header followed
 [1]     Battery raw — AON_BATMON:BAT >> 3; convert: voltage_V = raw / 32.0
 [2]     Unknown / reserved
 [3]     Unknown / reserved
-[4]     State — binary sensor state; only meaningful for Alarm (0xA2)
+[4]     State — binary sensor state; for Alarm (0xA2), and for Heartbeat (0xA1) from contact sensors
 [5..6]  Event sequence — big-endian u16, monotonic counter; does NOT reset on reboot
 [7]     Signal strength — unsigned RSSI, dongle-appended; dBm = -raw
 ```
 
 **State is at offset 4,** not offset 2 as some other descriptions of the protocol have it.
 
-**Heartbeat (`0xA1`):** ws2m ignores the state. According to HclX/wyzesense2mqtt-rs, it's the current state for contact sensors, whether a probe is plugged in for leak sensors, and of no use for motion sensors, which mostly send `0x00` even while active.
+**Heartbeat (`0xA1`):** according to HclX/wyzesense2mqtt-rs, the state is the current one for contact sensors, which ws2m uses to correct a missed alarm, whether a probe is plugged in for leak sensors, and of no use for motion sensors, which mostly send `0x00` even while active.
+
+ws2m compares the timestamps, because a remote may replay an old heartbeat after a newer alarm, and ignores the state if the dongle's clock wasn't set.
 
 **Alarm data (`0xAB`):** seen from V1 motion sensors only: an unknown byte, then how many alarms there were in each of the last 12 intervals, then the signal strength. ws2m ignores it.
 
@@ -183,7 +185,7 @@ Used for V1 contact, motion, and climate sensors. 18-byte common header followed
 
 **Signal strength is at offset 9,** not 7 as in the alarm event.
 
-Temperature decoding: `temp = temp_hi + (temp_lo / 100.0)`, in °F from the climate sensor ([#85](https://github.com/raetha/wyzesense2mqtt/issues/85)) and in °C from the leak sensor. Whether and how the climate sensor reports temperatures below 0 °F isn't known.
+Temperature decoding: `temp = temp_hi + (temp_lo / 100.0)`, in °C from the leak sensor, and in °C or °F from the climate sensor, which doesn't say which: HclX/wyzesense2mqtt-rs captured 21.46 to 25.60 beside die temperatures of 21 to 24 °C, and [#85](https://github.com/raetha/wyzesense2mqtt/issues/85) has 85.45, which can only be °F. ws2m takes the unit that brings the reading closer to the die temperature; the two are at least 17 °C apart. **Inferred:** that the die temperature of a °F sensor is in °C as well, since #85 doesn't show it. Whether and how the climate sensor reports temperatures below 0 °F isn't known.
 
 ---
 
@@ -274,11 +276,12 @@ What the Wyze Hub sends a keypad, always in answer to one of its events. The don
 | `03 <mode> <phase> <FF or 00>` | A button or a PIN. `FF` asks the keypad for a PIN |
 | `07 <mode>` | PIN entry started |
 | `09 00` | A PIN: it's wrong |
+| `03 FF FF 00` | A PIN no button asked for, while disarmed |
 | `0B <mode> <phase>` | Motion |
 
-`mode` is `01`=disarmed, `02`=home, `03`=away, `04`=entry delay or alarm. `phase` is `04`=steady, `02`=exit delay starting, `01`=entry delay or alarm. During an exit delay the Hub keeps reporting disarmed. Captured by HclX/wyzesense2mqtt-rs.
+`mode` is `01`=disarmed, `02`=home, `03`=away, `04`=entry delay or alarm. `phase` is `04`=steady, `02`=exit delay starting, `01`=entry delay or alarm. The answer to what started an exit delay has the mode being armed (`03 03 02 00` for away); after that, until the delay ends, the Hub reports disarmed. The Hub doesn't answer the panic button or the end of motion. Captured by HclX/wyzesense2mqtt-rs.
 
-ws2m only sends `03 <mode> <phase> 00`, when it's told the alarm's state; it doesn't answer the keypad's events yet. **Not tried on a keypad:** whether one takes a reply it didn't ask for.
+ws2m answers the same way (`hub/keypad.py`, [keypad.md](keypad.md#what-the-keypad-is-told)), and also sends `03 <mode> <phase> 00` unasked when the alarm's state changes. **Not tried on a keypad:** whether one takes a reply it didn't ask for.
 
 ---
 

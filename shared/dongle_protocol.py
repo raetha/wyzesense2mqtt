@@ -6,7 +6,7 @@ A standalone library for communicating with the Wyze Sense USB bridge dongle
 other ws2m-specific modules and can be used independently by other projects.
 
 Transport (ABC) and LocalTransport are defined here.  RemoteTransport (WebSocket
-relay for the ws2m remote bridge) is a ws2m-specific concern in bridge.py.
+relay for the ws2m remote bridge) is a ws2m-specific concern in remote_transport.py.
 
 Handles low-level communication with the Wyze Sense USB bridge dongle
 (HID device, vendor 1a86 / product e024).  This module was originally
@@ -58,7 +58,7 @@ _logger = logging.getLogger("ws2m.dongle")
 #
 # dongle_protocol defines the abstract interface and LocalTransport, the concrete
 # implementation for a local USB HID fd.  RemoteTransport (WebSocket relay) is a
-# ws2m-specific concern and lives in bridge.py, which imports Transport from here.
+# ws2m-specific concern and lives in remote_transport.py, which imports Transport from here.
 # ---------------------------------------------------------------------------
 
 
@@ -153,6 +153,17 @@ def _checksum(data: bytes) -> int:
     return sum(data) & 0xFFFF
 
 
+def _climate_fahrenheit(reading: float, die_temp: int) -> float:
+    """Return a climate sensor's reading in °F.
+
+    Sensors send °C or °F without saying which.  The chip is about as warm as the air around it, and
+    the two units are at least 17 °C apart for any reading, so the closer one is the sensor's.
+    """
+    if abs(reading - die_temp) < abs((reading - 32) / 1.8 - die_temp):
+        return reading * 1.8 + 32
+    return reading
+
+
 # ---------------------------------------------------------------------------
 # Protocol constants
 # ---------------------------------------------------------------------------
@@ -203,6 +214,9 @@ _BINARY_SENSOR_STATES: dict[int, tuple[str, str]] = {
     SENSOR_TYPE_LEAK: ("dry", "wet"),
 }
 
+# Their heartbeats carry the current state; those of other sensors don't (protocol.md §5.2)
+_CONTACT_SENSORS = (SENSOR_TYPE_SWITCH, SENSOR_TYPE_SWITCH_V2)
+
 # Event type bytes in the HID packet stream
 _EVENT_HEARTBEAT = 0xA1
 _EVENT_ALARM = 0xA2
@@ -225,11 +239,8 @@ _KEYPAD_MODE_STATES: dict[int, str] = {
     0x04: "triggered",
 }
 
-# Bytes of the status reply to a keypad (CMD_SEND_KEYPAD_EVENT)
+# Between the keypad's MAC and the reply's length (CMD_SEND_KEYPAD_EVENT)
 _KEYPAD_REPLY_MARKER = 0xE9
-_KEYPAD_REPLY_STATUS = 0x03
-_KEYPAD_PHASE_ENTRY = 0x01  # entry delay, or the alarm sounding
-_KEYPAD_PHASE_STEADY = 0x04
 
 
 # ---------------------------------------------------------------------------
@@ -438,18 +449,10 @@ class Packet:
         return cls(cls.CMD_PLAY_CHIME, mac.encode("ascii") + bytes([ring_id, repeat_count, volume]))
 
     @classmethod
-    def send_keypad_status(cls, mac: str, state_byte: int) -> "Packet":
-        """Build the packet that tells a keypad the current alarm state.
-
-        *state_byte* is 0x01 disarmed, 0x02 armed home, 0x03 armed away, 0x04 entry delay or
-        triggered.  The bytes are those the Wyze Hub sends in reply to a button; see
-        protocol.md §7.1.
-        """
+    def keypad_reply(cls, mac: str, data: bytes) -> "Packet":
+        """Build the packet that answers a keypad; protocol.md §7.1 lists what *data* can be."""
         assert isinstance(mac, str) and len(mac) == 8
-        assert isinstance(state_byte, int) and 0x00 <= state_byte <= 0xFF
-        phase = _KEYPAD_PHASE_ENTRY if state_byte == 0x04 else _KEYPAD_PHASE_STEADY
-        status = bytes([_KEYPAD_REPLY_STATUS, state_byte, phase, 0x00])
-        return cls(cls.CMD_SEND_KEYPAD_EVENT, mac.encode("ascii") + bytes([_KEYPAD_REPLY_MARKER, len(status)]) + status)
+        return cls(cls.CMD_SEND_KEYPAD_EVENT, mac.encode("ascii") + bytes([_KEYPAD_REPLY_MARKER, len(data)]) + data)
 
     @classmethod
     def sync_time_ack(cls) -> "Packet":
@@ -528,10 +531,13 @@ class SensorEvent:
 
     @classmethod
     def _parse_heartbeat(cls, mac: str, event: int, sensor_type: int, timestamp: float, data: bytes) -> "SensorEvent":
-        die_temp, battery_raw, _, _, _state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
+        die_temp, battery_raw, _, _, state, _seq, signal_strength = struct.unpack_from(">bBBBBHB", data)
         if sensor_type not in SENSOR_TYPE_NAMES:
             _logger.warning("Unknown sensor type in heartbeat: 0x%02X", sensor_type)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
+        fields = {}
+        if sensor_type in _CONTACT_SENSORS and state < len(_BINARY_SENSOR_STATES[sensor_type]):
+            fields["state"] = _BINARY_SENSOR_STATES[sensor_type][state]
         return cls(
             "status",
             mac,
@@ -540,6 +546,7 @@ class SensorEvent:
             battery_raw=battery_raw,
             die_temp=die_temp,
             signal_strength=signal_strength,
+            **fields,
         )
 
     @classmethod
@@ -552,7 +559,9 @@ class SensorEvent:
         if sensor_type not in (SENSOR_TYPE_CLIMATE, SENSOR_TYPE_LEAK):
             _logger.warning("Unexpected sensor type 0x%02X for climate event 0x%02X", sensor_type, event)
             return cls._parse_unknown(mac, event, sensor_type, timestamp, data)
-        temperature = f"{temp_hi + (temp_lo / 100.0):.2f}"
+        temperature = temp_hi + (temp_lo / 100.0)
+        if sensor_type == SENSOR_TYPE_CLIMATE:
+            temperature = _climate_fahrenheit(temperature, die_temp)
         return cls(
             "status",
             mac,
@@ -561,7 +570,7 @@ class SensorEvent:
             battery_raw=battery_raw,
             die_temp=die_temp,
             signal_strength=signal_strength,
-            temperature=temperature,
+            temperature=f"{temperature:.2f}",
             humidity=humidity,
         )
 
@@ -676,7 +685,8 @@ class SensorEvent:
         data = data[18:]
         timestamp /= 1000.0
         now = time.time()
-        if not _EARLIEST_PLAUSIBLE_TIME <= timestamp <= now + _MAX_CLOCK_AHEAD_S:
+        time_known = _EARLIEST_PLAUSIBLE_TIME <= timestamp <= now + _MAX_CLOCK_AHEAD_S
+        if not time_known:
             timestamp = now
         try:
             mac = mac_bytes.decode("ascii")
@@ -684,7 +694,11 @@ class SensorEvent:
             _logger.warning("Non-ASCII MAC in v1 packet: %s", bytes_to_hex(mac_bytes))
             mac = mac_bytes.decode("latin-1")
         parser = _EVENT_PARSERS.get(event, cls._parse_unknown)
-        return parser(mac, event, sensor_type, timestamp, data)
+        parsed = parser(mac, event, sensor_type, timestamp, data)
+        if event == _EVENT_HEARTBEAT and not time_known:
+            # It may be a remote's replay of an old one, whose state mustn't undo a newer event's.
+            vars(parsed).pop("state", None)
+        return parsed
 
     @classmethod
     def from_packet_v2(cls, data: bytes) -> "SensorEvent":
@@ -1120,9 +1134,9 @@ class Dongle:
         """Play a chime tone on a paired chime sensor."""
         self._do_simple_command(Packet.play_chime(mac, ring_id, repeat_count, volume))
 
-    def send_keypad_status(self, mac: str, state_byte: int) -> None:
-        """Tell a keypad the current alarm state; see Packet.send_keypad_status."""
-        self._send_packet(Packet.send_keypad_status(mac, state_byte))
+    def send_keypad_reply(self, mac: str, data: bytes) -> None:
+        """Answer a keypad; see Packet.keypad_reply.  Doesn't wait, so an event handler may call it."""
+        self._send_packet(Packet.keypad_reply(mac, data))
 
     def send_raw(self, data: bytes) -> None:
         """Send a raw packet (for diagnostics / testing)."""

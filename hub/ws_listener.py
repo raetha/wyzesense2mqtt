@@ -55,6 +55,7 @@ import logging
 import pathlib
 import re
 import secrets
+import socket
 import threading
 
 import websockets.sync.server
@@ -63,9 +64,12 @@ from bridge import RemoteTransport
 # remote_id is attacker-controlled at the point it's first read (it arrives
 # before any auth check), and it is used both as a filesystem path component
 # (remotes_path/<remote_id>/token) and as an MQTT topic segment throughout
-# bridge.py.  Restrict it to a safe, hostname-like charset so it can never
+# the hub.  Restrict it to a safe, hostname-like charset so it can never
 # contain a path separator, "..", or an MQTT wildcard ("+", "#").
 _SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+# How often to check that the hub still has the address it advertises
+_ADDRESS_CHECK_SECONDS = 60
 
 # Sane upper bound on a remote's claimed replay queue depth.  The remote's own
 # ring buffer defaults to 500 frames; this is a generous ceiling so a
@@ -73,6 +77,25 @@ _SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 # unbounded number of frames (or accumulate unbounded memory) by claiming an
 # enormous queue_depth.
 _MAX_REPLAY_FRAMES = 10_000
+
+
+def _network_address() -> str:
+    """Return the address of the interface that reaches the network.  Raises OSError without one.
+
+    The hostname's own can be a loopback address (Debian maps it to 127.0.1.1).
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # with UDP, this sends nothing
+        return probe.getsockname()[0]
+
+
+def _address_at_start() -> str:
+    for find in (_network_address, lambda: socket.gethostbyname(socket.gethostname())):
+        try:
+            return find()
+        except OSError:
+            continue
+    return "127.0.0.1"  # until there is a network
 
 
 def _is_safe_identifier(value: str) -> bool:
@@ -115,6 +138,8 @@ class WebSocketListener:
         self._server: websockets.sync.server.WebSocketServer | None = None
         self._zeroconf = None
         self._zeroconf_lock = threading.Lock()
+        self._advertised_ip: str | None = None
+        self._mdns_stop: threading.Event | None = None  # set while start_mdns() is in effect
 
     # ------------------------------------------------------------------
     # One-time startup migration
@@ -151,7 +176,9 @@ class WebSocketListener:
     def serve_forever(self) -> None:
         """Block and serve incoming connections; call stop() to shut down."""
         try:
-            server = websockets.sync.server.serve(self._handle_connection, "0.0.0.0", self._port)
+            server = websockets.sync.server.serve(
+                self._handle_connection, "0.0.0.0", self._port, process_response=self._add_hub_id
+            )
         except OSError as exc:
             self._logger.error(f"Remotes can't connect: could not listen on port {self._port}: {exc}")
             return
@@ -159,6 +186,10 @@ class WebSocketListener:
             self._server = server
             self._logger.info(f"WebSocket remote listener started on port {self._port}")
             server.serve_forever()
+
+    def _add_hub_id(self, _connection, _request, response) -> None:
+        """Say which hub this is before the remote sends its token."""
+        response.headers["WS2M-Hub-ID"] = self._hub_id
 
     def stop(self) -> None:
         """Stop the WebSocket server and any active mDNS advertisement."""
@@ -172,62 +203,78 @@ class WebSocketListener:
     # ------------------------------------------------------------------
 
     def start_mdns(self) -> None:
-        """Start mDNS advertisement for this hub.
+        """Start mDNS advertisement for this hub, and keep its address up to date.
 
         No-op if already advertising or if zeroconf is not installed.
         """
         with self._zeroconf_lock:
-            if self._zeroconf is not None:
+            if self._mdns_stop is not None:
                 return
+            self._advertise(_address_at_start())
+            self._mdns_stop = threading.Event()
+            threading.Thread(
+                target=self._follow_address, args=(self._mdns_stop,), name="mdns-address", daemon=True
+            ).start()
+
+    def _advertise(self, address: str) -> None:
+        self._advertised_ip = address
+        try:
+            import zeroconf as _zc
+
+            svc_type = "_ws2m._tcp.local."
+            info = _zc.ServiceInfo(
+                svc_type,
+                f"ws2m-hub-{self._hub_id}.{svc_type}",
+                addresses=[socket.inet_aton(address)],
+                port=self._port,
+                properties={"hub_id": self._hub_id, "version": self._hub_version},
+            )
+            zeroconf = _zc.Zeroconf()
             try:
-                import socket
+                zeroconf.register_service(info)
+            except Exception:
+                zeroconf.close()
+                raise
+            self._zeroconf = zeroconf
+            self._logger.info(f"mDNS advertisement started: ws2m-hub-{self._hub_id}._ws2m._tcp.local. at {address}")
+        except ImportError:
+            self._logger.warning("zeroconf not installed — mDNS advertisement disabled.")
+        except Exception as exc:
+            self._logger.warning(
+                f"mDNS advertisement failed ({exc or type(exc).__name__}); remotes need WS2M_HUB_URL set"
+            )
 
-                import zeroconf as _zc
+    def _follow_address(self, stop: threading.Event) -> None:
+        """Advertise again when the hub's address changes, so that remotes can find it there."""
+        while not stop.wait(_ADDRESS_CHECK_SECONDS):
+            try:
+                address = _network_address()
+            except OSError:
+                continue
+            with self._zeroconf_lock:
+                if address != self._advertised_ip and not stop.is_set():
+                    self._logger.info(f"The hub's address changed from {self._advertised_ip} to {address}")
+                    self._withdraw()
+                    self._advertise(address)
 
-                svc_type = "_ws2m._tcp.local."
-                svc_name = f"ws2m-hub-{self._hub_id}.{svc_type}"
-                try:
-                    # The address of the interface that reaches the network.  The hostname's own can be
-                    # a loopback address (Debian maps it to 127.0.1.1).  Connecting UDP sends nothing.
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                        probe.connect(("192.0.2.1", 9))
-                        local_ip = probe.getsockname()[0]
-                except OSError:
-                    local_ip = socket.gethostbyname(socket.gethostname())
-                info = _zc.ServiceInfo(
-                    svc_type,
-                    svc_name,
-                    addresses=[socket.inet_aton(local_ip)],
-                    port=self._port,
-                    properties={"hub_id": self._hub_id, "version": self._hub_version},
-                )
-                zeroconf = _zc.Zeroconf()
-                try:
-                    zeroconf.register_service(info)
-                except Exception:
-                    zeroconf.close()
-                    raise
-                self._zeroconf = zeroconf
-                self._logger.info(f"mDNS advertisement started: ws2m-hub-{self._hub_id}._ws2m._tcp.local.")
-            except ImportError:
-                self._logger.warning("zeroconf not installed — mDNS advertisement disabled.")
-            except Exception as exc:
-                self._logger.warning(
-                    f"mDNS advertisement failed ({exc or type(exc).__name__}); remotes need WS2M_HUB_URL set"
-                )
+    def _withdraw(self) -> None:
+        if self._zeroconf is None:
+            return
+        try:
+            self._zeroconf.unregister_all_services()
+            self._zeroconf.close()
+            self._logger.info("mDNS advertisement stopped")
+        except Exception:
+            pass
+        self._zeroconf = None
 
     def stop_mdns(self) -> None:
         """Stop mDNS advertisement if active.  No-op if not advertising."""
         with self._zeroconf_lock:
-            if self._zeroconf is None:
-                return
-            try:
-                self._zeroconf.unregister_all_services()
-                self._zeroconf.close()
-                self._logger.info("mDNS advertisement stopped")
-            except Exception:
-                pass
-            self._zeroconf = None
+            if self._mdns_stop is not None:
+                self._mdns_stop.set()
+                self._mdns_stop = None
+            self._withdraw()
 
     @property
     def mdns_active(self) -> bool:
@@ -273,7 +320,7 @@ class WebSocketListener:
         token_provided = msg.get("token")  # None if not present
 
         # remote_id gets used as a path component and an MQTT topic segment
-        # below and throughout bridge.py — reject anything unsafe before any
+        # below and throughout the hub — reject anything unsafe before any
         # of that happens, regardless of whether a token was provided.
         if not _is_safe_identifier(remote_id):
             ws.send(json.dumps({"type": "auth_fail", "reason": "invalid_remote_id"}))

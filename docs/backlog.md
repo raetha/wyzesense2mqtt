@@ -8,37 +8,37 @@ This is not a roadmap or a commitment to a version; items get pulled from here i
 
 ## Reliability and Home Assistant
 
-### Every entity carries the whole message as attributes
+### Remove the attributes that repeat the whole message (5.0)
 
-`json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes.
+`json_attributes_topic` is set on each entity, so battery, signal strength and timestamps are repeated as changing attributes on all of them. Home Assistant's guidance is to keep changing values in their own entities. **Why deferred:** automations may read those attributes. 4.2 announced the removal and added "Last seen"; 5.0 removes `json_attributes_topic`, the README section about it, and mentions of it in `ha-mqtt-compliance.md`. The MQTT message stays.
 
 ### Discovery is only checked against Home Assistant by hand
 
 Letting a real Home Assistant take in every payload finds what it refuses: the keypad's PIN count, and the chime's button in 4.0.0 (#107). **Possible approach:** a CI job of its own that starts Mosquitto and Home Assistant (the `homeassistant` package runs from a script, with the MQTT integration added through its config flow; `pytest-homeassistant-custom-component` lags behind Home Assistant's releases) and compares its entities with the payloads.
 
-### The keypad gets no answers
+### The alarm can't check a keypad's PIN itself
 
-The Wyze Hub answers each button, PIN entry and motion ([protocol.md §7.1](protocol.md#71-keypad-reply-0x5353)); that's how a keypad knows the alarm's state and asks for a PIN. ws2m only passes the state on when it changes. **Possible approach:** remember the last state from the command topic and answer as the Hub does; HclX/wyzesense2mqtt-rs does, and passes the PIN to Home Assistant for the alarm to check. **Needs** someone with a keypad.
+ws2m checks PINs against its own list and never publishes the digits, so an alarm with a code per person, such as Alarmo, can't tell who entered one. **Possible approach:** an option, off by default, that adds the digits to the PIN message. **Why deferred:** everyone with access to the broker would see them.
 
-### A missed open or close stays wrong until the next one
+### The keypad's panel shows a button that did nothing
 
-According to HclX/wyzesense2mqtt-rs, a contact sensor's heartbeat carries its current state, which ws2m ignores. Using it would correct a lost message within hours. Not for motion and leak sensors, whose heartbeats mean something else there.
+Pressing Disarm or Away sets the keypad's alarm panel in Home Assistant at once, and it stays that way if the alarm then doesn't follow. The panel of the alarm itself is right. **Possible approach:** publish buttons as events, and only the alarm's state on the panel. **Why deferred:** automations rely on `alarm_mode` for the buttons.
 
-### A remote that found its hub by mDNS doesn't look again
+### A remote can replay an old event after a newer one
 
-It keeps the address from its start. If the hub's address changes, the remote needs a restart. **Possible approach:** discover again after some failed connections.
+After a dropped connection, a remote sends the first 10 frames of that connection again, however old (`frame_queue.py`: they're taken for the dongle's start-up). With only a few sensors, those include events, so a door can show an old state until its next message. Since 4.2 an old heartbeat can't do that, but an old alarm can. **Possible approach:** tell start-up replies from events by their command instead of counting frames. Comparing timestamps as for heartbeats would drop real alarms when the dongle's clock is set back.
 
 ### Climate sensors below 0 °F
 
-The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it. The unit is also in doubt: #85 has °F, while HclX/wyzesense2mqtt-rs documents °C with a capture that reads 21.46.
+The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it. The unit is told by the chip temperature, which hasn't been checked against a sensor that sends °F.
 
 ---
 
 ## Structure
 
-### `hub/bridge.py` holds three things
+### `Bridge` handles every remote too
 
-The remote transport, `DongleWorker` and `Bridge` (with every hub and remote command) share one file of over 2,000 lines. **Possible approach:** move the transport and the worker to modules of their own, and the remotes' part of `Bridge` to a class; no behaviour change. Best done on its own, before the next feature that touches it.
+`hub/bridge.py` has the commands of the hub and of each remote in one class. **Possible approach:** a class of its own for the remotes' part, once something new is added to it; they share the list of workers and its lock.
 
 ---
 
