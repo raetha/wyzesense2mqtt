@@ -30,17 +30,9 @@ python3 tools/capture_hid.py --device /dev/hidraw0 --duration 60 --output captur
 | `--output PATH` | `tests/fixtures/hid_capture.bin` | Output file |
 | `--no-obfuscate` | off | Skip MAC replacement. **Do not use when sharing publicly.** |
 
-After capture the script detects likely MAC addresses and walks you through replacing them with safe placeholders. Always do this before attaching a capture to a GitHub issue.
+After capture the script detects likely MAC addresses and walks you through replacing them with safe placeholders. Always do this before attaching a capture to a GitHub issue. A keypad's PINs are in the capture as well, so use a throwaway PIN while capturing.
 
-**What to trigger:** reproduce the specific event you want captured. For example, for keypad feedback investigation:
-
-1. Start the capture
-2. Arm the system (via Wyze app so the cloud sends feedback)
-3. Enter a PIN on the keypad
-4. Disarm
-5. Let the capture finish
-
-The more context around the event of interest, the better — idle traffic before and after helps establish frame boundaries.
+**What to trigger:** reproduce the specific event you want captured, a few times, and note what you did and when. The more context around the event of interest, the better: idle traffic before and after helps establish frame boundaries.
 
 ### `python3 -m cli.dongle_tool --device /dev/hidraw0 monitor`
 
@@ -73,7 +65,7 @@ Fixture files must have real MACs replaced with placeholders.
 
 When reporting a protocol-related bug, include:
 
-- ws2m version (Docker image tag or `VERSION` in `config.py`)
+- ws2m version (the first line of its log)
 - Sensor model and hardware version (printed on the sensor label)
 - Relevant ws2m log section with `log_level: DEBUG` set — look for `unknown:` lines or the sensor MAC
 - HID capture `.bin` if available

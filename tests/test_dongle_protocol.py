@@ -5,9 +5,12 @@ All tests are pure (no USB hardware required).  Byte payloads are constructed
 synthetically using the same struct layouts as the production code.
 """
 
+import logging
 import os
 import struct
-from unittest.mock import patch
+import threading
+import time
+from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import (
@@ -495,6 +498,9 @@ def test_parse_async_ack_packet():
     parsed = Packet.parse(pkt_bytes)
     assert parsed is not None
     assert parsed.cmd == Packet.ASYNC_ACK
+    # One that arrives in two reports must be waited for, not end the dongle's thread.
+    with pytest.raises(EOFError):
+        Packet.parse(pkt_bytes[:6])
 
 
 # ---------------------------------------------------------------------------
@@ -537,140 +543,101 @@ def test_sensor_event_non_ascii_mac_in_alarm():
 
 
 # ---------------------------------------------------------------------------
-# Keypad HMS event parsing
+# Keypad events
 # ---------------------------------------------------------------------------
 
+# What follows the 10-byte header in packets captured between a Wyze Hub and its keypads
+KEYPAD_CAPTURES = {
+    "disarm": "08 17 87 00 02 01 00 8B 7A 13",
+    "panic": "08 17 89 00 02 04 00 8B 8C 14",
+    "pin_start": "07 17 8C 00 06 FF 8B 7B 13",
+    "pin_1234": "0A 17 89 00 08 01 02 03 04 8B 7C 14",
+    "motion": "08 11 92 00 0A 01 00 A1 2C 38",
+}
 
-def test_keypad_mode_disarmed():
-    """Keypad mode event: state_byte=0x01 → alarm_mode='disarmed'."""
-    from conftest import make_keypad_hms_payload
+
+def _captured_keypad_event(name: str):
     from dongle_protocol import SensorEvent
 
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x01, battery=100, signal_strength=40)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_mode"
-    assert ev.sensor_type == "keypad"
-    assert ev.alarm_mode == "disarmed"
-    assert ev.signal_strength == -40
+    return SensorEvent.from_packet_v2(b"\xeaKPADKPAD\x05" + bytes.fromhex(KEYPAD_CAPTURES[name]))
 
 
-def test_keypad_mode_armed_home():
-    from conftest import make_keypad_hms_payload
+@pytest.mark.parametrize(
+    ("capture", "event", "battery", "signal", "fields"),
+    [
+        ("disarm", "keypad_mode", 87, -19, {"alarm_mode": "disarmed"}),
+        ("panic", "keypad_mode", 88, -20, {"alarm_mode": "triggered"}),
+        ("pin_start", "keypad_pin_start", 90, -19, {}),
+        ("pin_1234", "keypad_pin_confirm", 88, -20, {"pin": "1234"}),
+        ("motion", "keypad_motion", 94, -56, {"motion": "active"}),
+    ],
+)
+def test_captured_keypad_events(capture, event, battery, signal, fields):
+    ev = _captured_keypad_event(capture)
+    assert (ev.event, ev.sensor_type, ev.battery, ev.signal_strength) == (event, "keypad", battery, signal)
+    assert ev.battery_voltage is None  # a scale of its own, not a voltage
+    assert {name: getattr(ev, name) for name in fields} == fields
+
+
+@pytest.mark.parametrize(
+    ("sub_event", "data", "field", "value"),
+    [
+        (0x02, b"\x02\x00", "alarm_mode", "armed_home"),
+        (0x02, b"\x03\x00", "alarm_mode", "armed_away"),
+        (0x02, b"\x00\x00", "alarm_mode", "unknown"),
+        (0x02, b"\xff\x00", "alarm_mode", "unknown:FF"),
+        (0x0A, b"\x00\x00", "motion", "inactive"),
+        (0x08, b"", "pin", ""),
+        (0x08, bytes([0, 9, 0, 9, 0, 9, 0, 9]), "pin", "09090909"),
+        (0x0C, b"\x01\x00", "alarm_raw", 0x01),
+    ],
+)
+def test_keypad_event_fields(sub_event, data, field, value):
+    from conftest import make_keypad_payload
     from dongle_protocol import SensorEvent
 
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x02)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.alarm_mode == "armed_home"
+    assert getattr(SensorEvent.from_packet_v2(make_keypad_payload(sub_event=sub_event, data=data)), field) == value
 
 
-def test_keypad_mode_armed_away():
-    from conftest import make_keypad_hms_payload
+@pytest.mark.parametrize(
+    "data", ["", "08", "08 17 87 00 02 01", "FF 17 87 00 02 01 00 8B 7A 13", "08 17 87 00 FF 01 00 8B 7A 13"]
+)
+def test_keypad_event_that_makes_no_sense_is_unknown(data):
     from dongle_protocol import SensorEvent
 
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x03)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.alarm_mode == "armed_away"
-
-
-def test_keypad_mode_triggered():
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x04)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.alarm_mode == "triggered"
-
-
-def test_keypad_mode_inactive_is_unknown():
-    """State byte 0x00 (Inactive/transient) maps to 'unknown'."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x00)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.alarm_mode == "unknown"
-
-
-def test_keypad_mode_unknown_state():
-    """Unknown state byte is represented as 'unknown:NN' rather than raising."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0xFF)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.alarm_mode.startswith("unknown:")
-
-
-def test_keypad_motion_active():
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x0A, state_byte=1)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_motion"
-    assert ev.motion == "active"
-
-
-def test_keypad_motion_inactive():
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x0A, state_byte=0)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.motion == "inactive"
-
-
-def test_keypad_pin_start():
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x06)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_pin_start"
-    assert ev.sensor_type == "keypad"
-    assert not hasattr(ev, "pin")
-
-
-def test_keypad_pin_confirm_with_pin():
-    """PIN confirm event carries PIN digits."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x08, pin="1234")
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_pin_confirm"
-    assert ev.pin == "1234"
-
-
-def test_keypad_pin_confirm_empty_pin():
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x08, pin="")
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_pin_confirm"
-    assert ev.pin == ""
-
-
-def test_keypad_short_payload_returns_unknown():
-    """A payload too short to parse produces an 'unknown:*' event rather than crashing."""
-    from dongle_protocol import SENSOR_TYPE_KEYPAD, SensorEvent
-
-    # Only the 10-byte header, no data bytes at all
-    header = struct.pack(">B8sB", 0x00, b"KPADKPAD", SENSOR_TYPE_KEYPAD)
-    # from_packet_v2 strips 10 bytes, leaving 0 bytes of data
-    ev = SensorEvent.from_packet_v2(header)
+    ev = SensorEvent.from_packet_v2(b"\xeaKPADKPAD\x05" + bytes.fromhex(data))
     assert ev.event.startswith("unknown:")
 
 
-def test_keypad_unknown_sub_event():
-    """Unrecognised sub-event byte produces an 'unknown:*' event."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
+def test_keypad_pin_never_reaches_the_log(caplog):
+    """People post DEBUG logs in bug reports."""
+    from dongle_protocol import Dongle, Packet
 
-    payload = make_keypad_hms_payload(sub_event=0xFF)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event.startswith("unknown:")
+    pin_packet = Packet(Packet.NOTIFY_SENSOR_ALARM2, b"\xeaKPADKPAD\x05" + bytes.fromhex(KEYPAD_CAPTURES["pin_1234"]))
+    data = b"\x55\xaa" + pin_packet.to_bytes()[2:-2]
+    report = data + struct.pack(">H", sum(data))
+    dongle = Dongle.__new__(Dongle)
+    dongle._transport = MagicMock()
+    dongle._exit_event = threading.Event()
+    dongle._lock = threading.Lock()
+    dongle._last_exception = None
+    events = []
+
+    def _event(_dongle, event):
+        events.append(event)
+        logging.getLogger("ws2m.dongle").debug("event %s", event)
+        dongle._exit_event.set()
+
+    dongle._event_handler = _event
+    dongle._handlers = {Packet.NOTIFY_SENSOR_ALARM2: dongle._on_sensor_alarm2}
+    # In two halves, so that the packet is also logged before it is whole
+    dongle._transport.read.side_effect = [b"\x16" + report[:22], bytes([len(report) - 22]) + report[22:]]
+    with caplog.at_level(logging.DEBUG):
+        dongle._worker()
+
+    assert events[0].pin == "1234"
+    assert "**,**,**,**" in caplog.text
+    assert "01,02" not in caplog.text and "03,04" not in caplog.text and "1234" not in caplog.text
 
 
 def test_keypad_sensor_type_name():
@@ -680,40 +647,54 @@ def test_keypad_sensor_type_name():
     assert SENSOR_TYPE_NAMES[SENSOR_TYPE_KEYPAD] == "keypad"
 
 
-def test_keypad_alarm_sub_event():
-    """Sub-event 0x0C produces a 'keypad_alarm' event with alarm_raw field."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x0C, state_byte=0x01)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.event == "keypad_alarm"
-    assert ev.sensor_type == "keypad"
-    assert ev.alarm_raw == 0x01
-
-
-def test_send_keypad_status_packet_builds():
-    """Packet.send_keypad_status builds a CMD_SEND_KEYPAD_EVENT packet."""
+@pytest.mark.parametrize(
+    ("state_byte", "packet"),
+    [
+        (0x01, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 01 04 00"),
+        (0x04, "AA 55 53 11 53 4B 50 41 44 4B 50 41 44 E9 04 03 04 01 00"),
+    ],
+)
+def test_keypad_status_is_what_the_hub_sends(state_byte, packet):
     from dongle_protocol import Packet
 
-    pkt = Packet.send_keypad_status("KPADKPAD", 0x01)
-    # Verify the cmd encodes CMD_SEND_KEYPAD_EVENT (0x53/0x53)
-    assert pkt.cmd == Packet.CMD_SEND_KEYPAD_EVENT
-    # State byte 0x01 (disarmed) should be in the payload
-    assert 0x01 in pkt.payload
+    assert Packet.send_keypad_status("KPADKPAD", state_byte).to_bytes()[:-2] == bytes.fromhex(packet)
 
 
-def test_send_keypad_status_all_states():
-    """send_keypad_status accepts all known state bytes without raising."""
-    from dongle_protocol import Packet
+def test_keypad_status_waits_for_no_answer():
+    """The dongle sends none, so waiting would hold up MQTT and report a failure each time."""
+    from dongle_protocol import Dongle
 
-    for state_byte in (0x01, 0x02, 0x03, 0x04, 0x05):
-        pkt = Packet.send_keypad_status("KPADKPAD", state_byte)
-        assert pkt.cmd == Packet.CMD_SEND_KEYPAD_EVENT
+    dongle = Dongle.__new__(Dongle)
+    dongle._transport = MagicMock()
+    started = time.monotonic()
+    dongle.send_keypad_status("KPADKPAD", 0x01)
+    assert time.monotonic() - started < 0.5
+    dongle._transport.write.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
-# die_temp — new field extracted from alarm/heartbeat/climate offset 0
+# The dongle's clock
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dongle_ms", [0, 12_345, 4_000_000_000_000])
+def test_implausible_event_time_is_replaced(dongle_ms):
+    """The dongle counts from about zero until the host answers its time request."""
+    from dongle_protocol import SensorEvent
+
+    ev = SensorEvent.from_packet(make_alarm_payload("AAAAAAAA", timestamp_ms=dongle_ms))
+    assert abs(ev.timestamp - time.time()) < 5
+
+
+def test_plausible_event_time_is_kept():
+    from dongle_protocol import SensorEvent
+
+    sent = int(time.time() * 1000) - 60_000
+    assert SensorEvent.from_packet(make_alarm_payload("AAAAAAAA", timestamp_ms=sent)).timestamp == sent / 1000
+
+
+# ---------------------------------------------------------------------------
+# die_temp, from alarm/heartbeat/climate offset 0
 # ---------------------------------------------------------------------------
 
 
@@ -748,16 +729,6 @@ def test_climate_event_has_die_temp():
 # ---------------------------------------------------------------------------
 # battery_voltage — AON_BATMON raw/32.0 conversion
 # ---------------------------------------------------------------------------
-
-
-def test_battery_voltage_none_for_keypad():
-    """Keypad uses a different battery scale; battery_voltage is None."""
-    from conftest import make_keypad_hms_payload
-    from dongle_protocol import SensorEvent
-
-    payload = make_keypad_hms_payload(sub_event=0x02, state_byte=0x01, battery=155)
-    ev = SensorEvent.from_packet_v2(payload)
-    assert ev.battery_voltage is None
 
 
 def test_battery_voltage_none_for_chime_type():

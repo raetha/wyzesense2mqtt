@@ -7,8 +7,10 @@ All file-path construction for the config directory lives here so the rest
 of the codebase never hard-codes paths.
 """
 
+import contextlib
 import logging
 import os
+import stat
 import uuid
 from urllib.parse import urlsplit
 
@@ -141,16 +143,26 @@ def read_yaml(path: str, logger: logging.Logger | None = None) -> dict | None:
         return None
 
 
-def write_yaml(path: str, data: dict, logger: logging.Logger | None = None) -> bool:
+def write_yaml(path: str, data: dict, logger: logging.Logger | None = None, private: bool = False) -> bool:
     """Serialise *data* to a YAML file atomically. Returns True on success.
 
     The data is written to a temp file in the same directory and moved into
     place with os.replace(), so readers never observe a partially-written
-    file and a crash mid-write leaves the previous file intact.
+    file and a crash mid-write leaves the previous file intact.  The new file
+    keeps the previous one's permissions and owner; without one, *private*
+    makes it readable by its owner only.
     """
     try:
         tmp_path = f"{path}.tmp"
+        previous = os.stat(path) if os.path.exists(path) else None
         with open(tmp_path, "w") as f:
+            if previous:
+                os.fchmod(f.fileno(), stat.S_IMODE(previous.st_mode))
+                if (previous.st_uid, previous.st_gid) != (os.geteuid(), os.getegid()):
+                    with contextlib.suppress(OSError):  # only root may give a file away
+                        os.fchown(f.fileno(), previous.st_uid, previous.st_gid)
+            elif private:
+                os.fchmod(f.fileno(), 0o600)
             f.write(yaml.safe_dump(data))
         os.replace(tmp_path, path)
         return True
@@ -302,9 +314,10 @@ def save_config(cfg: dict, logger: logging.Logger | None = None) -> bool:
     """Persist the current config dict to config/config.yaml.
 
     Removed keys are stripped before writing so they do not re-accumulate.
+    It holds the MQTT password, so a new one is private.
     """
     clean = {k: v for k, v in cfg.items() if k not in _REMOVED_KEYS and k not in _RENAMED_KEYS}
-    return write_yaml(config_path(MAIN_CONFIG_FILE), clean, logger)
+    return write_yaml(config_path(MAIN_CONFIG_FILE), clean, logger, private=True)
 
 
 def init_logging(log_level: str | None = None) -> logging.Logger:
@@ -338,6 +351,8 @@ def init_logging(log_level: str | None = None) -> logging.Logger:
             "root": {"handlers": ["stdout"], "level": level},
         }
     )
+    # At DEBUG it logs what it sends and receives, most of a remote's token included.
+    logging.getLogger("websockets").setLevel(max(level, logging.INFO))
     logger = logging.getLogger("ws2m")
     logger.debug("Logging initialised at level %s", (log_level or "INFO").upper())
     return logger

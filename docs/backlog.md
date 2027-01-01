@@ -14,11 +14,23 @@ This is not a roadmap or a commitment to a version; items get pulled from here i
 
 ### Discovery is only checked against Home Assistant by hand
 
-Feeding every payload to Home Assistant's MQTT integration (with `pytest-homeassistant-custom-component`) finds what it refuses: the keypad's PIN count, and the chime's button in 4.0.0 (#107). **Possible approach:** a CI job of its own, since it needs Home Assistant's Python version and dependencies.
+Letting a real Home Assistant take in every payload finds what it refuses: the keypad's PIN count, and the chime's button in 4.0.0 (#107). **Possible approach:** a CI job of its own that starts Mosquitto and Home Assistant (the `homeassistant` package runs from a script, with the MQTT integration added through its config flow; `pytest-homeassistant-custom-component` lags behind Home Assistant's releases) and compares its entities with the payloads.
+
+### The keypad gets no answers
+
+The Wyze Hub answers each button, PIN entry and motion ([protocol.md §7.1](protocol.md#71-keypad-reply-0x5353)); that's how a keypad knows the alarm's state and asks for a PIN. ws2m only passes the state on when it changes. **Possible approach:** remember the last state from the command topic and answer as the Hub does; HclX/wyzesense2mqtt-rs does, and passes the PIN to Home Assistant for the alarm to check. **Needs** someone with a keypad.
+
+### A missed open or close stays wrong until the next one
+
+According to HclX/wyzesense2mqtt-rs, a contact sensor's heartbeat carries its current state, which ws2m ignores. Using it would correct a lost message within hours. Not for motion and leak sensors, whose heartbeats mean something else there.
+
+### A remote that found its hub by mDNS doesn't look again
+
+It keeps the address from its start. If the hub's address changes, the remote needs a restart. **Possible approach:** discover again after some failed connections.
 
 ### Climate sensors below 0 °F
 
-The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it.
+The temperature byte is read as unsigned; how the sensor reports negative values isn't known. A capture from a freezer would settle it. The unit is also in doubt: #85 has °F, while HclX/wyzesense2mqtt-rs documents °C with a capture that reads 21.46.
 
 ---
 

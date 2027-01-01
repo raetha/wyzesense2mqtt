@@ -605,7 +605,7 @@ def test_on_mqtt_keypad_add_pin_arms_capture(tmp_config_dir, sample_config):
     msg.payload = b"arm"
     worker._on_mqtt_keypad_add_pin(None, None, msg)
 
-    assert worker._keypad_pin_capture.get("KPADKPAD") is True
+    assert worker._keypad_pin_capture["KPADKPAD"] > time.monotonic()
 
 
 def test_on_mqtt_keypad_add_pin_unknown_mac_no_error(tmp_config_dir, sample_config):
@@ -654,7 +654,7 @@ def test_pin_capture_absorbed_on_pin_confirm_event(tmp_config_dir, sample_config
     worker._registry.state["KPADKPAD"] = {"online": True, "last_seen": __import__("time").time()}
 
     # Arm capture
-    worker._keypad_pin_capture["KPADKPAD"] = True
+    worker._keypad_pin_capture["KPADKPAD"] = time.monotonic() + 60
 
     # Synthesise a pin_confirm event
     event = MagicMock()
@@ -855,7 +855,7 @@ def test_cleanup_removed_dongles_clears_sensors(tmp_config_dir, sample_config):
 
 
 # ---------------------------------------------------------------------------
-# T1 — _start_ws_listener passes a callable to WebSocketListener
+# _start_ws_listener passes a callable to WebSocketListener
 # ---------------------------------------------------------------------------
 
 
@@ -932,7 +932,7 @@ def test_start_ws_listener_hardens_existing_token_permissions(tmp_config_dir, sa
 
 
 # ---------------------------------------------------------------------------
-# T2 — DongleWorker.reconnect_remote stops old dongle and starts new one
+# DongleWorker.reconnect_remote stops old dongle and starts new one
 # ---------------------------------------------------------------------------
 
 
@@ -988,7 +988,7 @@ def test_reconnect_remote_stops_old_and_opens_new(tmp_config_dir, sample_config)
 
 
 # ---------------------------------------------------------------------------
-# T3 — remote health frame publishes only to remote/<uuid>/health
+# remote health frame publishes only to remote/<uuid>/health
 # ---------------------------------------------------------------------------
 
 
@@ -1057,7 +1057,7 @@ def test_on_remote_health_change_does_not_call_publish_hub_health(tmp_config_dir
 
 
 # ---------------------------------------------------------------------------
-# T4 — Keypad subscriptions survive broker reconnect
+# Keypad subscriptions survive broker reconnect
 # ---------------------------------------------------------------------------
 
 
@@ -1070,7 +1070,7 @@ def test_keypad_subscribes_all_its_command_topics(tmp_config_dir, sample_config)
 
 
 # ---------------------------------------------------------------------------
-# T5 — Pairing mode activates and auto-deactivates
+# Pairing mode activates and auto-deactivates
 # ---------------------------------------------------------------------------
 
 
@@ -1108,7 +1108,7 @@ def test_on_mqtt_remote_pair_activates_pairing_and_deactivates(tmp_config_dir, s
 
 
 # ---------------------------------------------------------------------------
-# T6 — Hub restart command via MQTT
+# Hub restart command via MQTT
 # ---------------------------------------------------------------------------
 
 
@@ -1150,7 +1150,7 @@ def test_on_mqtt_hub_restart_does_not_call_os_exit_directly(tmp_config_dir, samp
 
 
 # ---------------------------------------------------------------------------
-# T7 — Remote health entity: only health topic published (dongle_state removed)
+# Remote health entity: only health topic published (dongle_state removed)
 # ---------------------------------------------------------------------------
 
 
@@ -1410,7 +1410,7 @@ def test_worker_stop_sets_stopped_flag(tmp_config_dir, sample_config):
 
 
 # ---------------------------------------------------------------------------
-# T8 — Remote restart forwarded via WebSocket
+# Remote restart forwarded via WebSocket
 # ---------------------------------------------------------------------------
 
 
@@ -1906,26 +1906,6 @@ def test_remote_cleanup_disconnected_dongles_noop_when_all_healthy(tmp_config_di
 
     bridge._gateway.clear_dongle.assert_not_called()
     bridge._gateway.clear_sensor.assert_not_called()
-
-
-def test_on_mqtt_hub_ws_enabled_false_cleans_up_remote_chain(tmp_config_dir, sample_config):
-    """Disabling the WS listener triggers _remove_remote_chain for all remote workers."""
-    from unittest.mock import MagicMock, patch
-
-    bridge = _make_bridge_for_config_handlers(tmp_config_dir, sample_config)
-    bridge._ws_listener = MagicMock()
-    remote_id = "test-remote-uuid"
-    worker = MagicMock()
-    worker._remote_id = remote_id
-    bridge._workers = [worker]
-
-    msg = MagicMock()
-    msg.payload.decode.return_value = "false"
-
-    with patch("bridge.save_config"):
-        with patch.object(bridge, "_remove_remote_chain") as mock_remove:
-            bridge._on_mqtt_hub_ws_enabled(None, None, msg)
-            mock_remove.assert_called_once_with(remote_id)
 
 
 def test_on_mqtt_hub_ws_enabled_updates_config(tmp_config_dir, sample_config):

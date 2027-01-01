@@ -5,15 +5,35 @@ Reviews of the hub, the remote, the images and CI. Repeat before a release and w
 ## Checklist for a full review
 
 1. **Open pull requests**, Dependabot's especially (`gh api "repos/raetha/wyzesense2mqtt/pulls?state=open"`; sessions have the REST API, not GraphQL). For each: read the diff; check its CI passed (`gh api repos/raetha/wyzesense2mqtt/commits/<sha>/check-runs`); for an Action, check the pinned commit is the tag it claims (`git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>`); for a Python package or base image, its release notes. Squash-merge good ones into `dev` (`gh api -X PUT repos/raetha/wyzesense2mqtt/pulls/<n>/merge -f merge_method=squash`), never into `main`. Record any held back, and why.
-2. **Security alerts.** Sessions can't read code scanning, Dependabot or secret scanning alerts (403): ask the owner for their titles, and run the checks here: CodeQL (the bundle from `github/codeql-action` releases; `codeql database create --build-mode=none` over a copy of the tracked files only, then `database analyze` with `python-security-and-quality` and `actions-security-and-quality`), and `pip-audit -r hub/requirements.txt -r remote/requirements.txt`.
+2. **Security alerts.** Dependabot's: `gh api "repos/raetha/wyzesense2mqtt/dependabot/alerts?state=open"`. Sessions can't read code scanning or secret scanning alerts (403): ask the owner for their titles, and run the checks here: CodeQL (the bundle from `github/codeql-action` releases; `codeql database create --build-mode=none` over a copy of the tracked files only, then `database analyze` with `python-security-and-quality` and `actions-security-and-quality`), and `pip-audit -r hub/requirements.txt -r remote/requirements.txt`.
 3. **Tests:** `bash scripts/run_tests.sh` (ruff, pytest); the hardware tests with a dongle if one is available; `docker build` of both Dockerfiles and `scripts/test_image.sh` on each (CI does this on every push and pull request).
    For anything a unit test can't show, run the real hub and remote against the simulated dongle in `tests/`, with a real broker (`mosquitto`): events while pairing, a dropped remote connection, a broker restart, malformed packets, broken YAML files.
-   **Performance:** start time and message count, a burst of events, idle CPU, idle messages and memory with 10 and 100 simulated sensors; compare with the figures below.
+   **Performance:** `.venv/bin/python scripts/benchmark.py` measures start time and messages, a burst of events, idle CPU, idle messages and memory with 10 and 100 simulated sensors; compare with the figures below.
 4. **The protocol and Home Assistant contract:** discovery payloads still match [docs/ha-mqtt-compliance.md](ha-mqtt-compliance.md); the apps' options still match what `hub/service.sh` reads.
 5. **Security of the design:** what's exposed (the WebSocket listener, mDNS), what's validated (remote ids, tokens, replay sizes, MACs in topics), credential files' permissions, nothing secret in logs or in diagnostics people post publicly.
 6. **Workflows:** top-level `contents: read`, write permissions only on the jobs that need them, actions pinned to commits, no `${{ }}` inside `run:` scripts, secrets only on pushes.
 7. **Leftovers:** finished experiments, compatibility nobody needs, unused code, stale comments and docs, `docs/backlog.md` items that are done.
 8. **Record it** below; a changelog line for anything users notice.
+
+## 2026-12-31: full review
+
+The whole project and raetha/home-assistant-apps, after 4.1.0. Method: every file read, the protocol compared with three independent sources, the hub against simulated dongles and a real Mosquitto broker, and three versions of Home Assistant taking in every discovery payload. What users notice is in the changelog for 4.1.1.
+
+1. **Pull requests and dependencies:** none open, and no open issues. Every pin is the latest release and the tag it claims. Held: `frenck/action-addon-linter` v3.0.0 in the app repository, a new major version of 2026-12-30, until its first patch release; both apps pass it.
+2. **Security:** no Dependabot alerts; `pip-audit` finds nothing. CodeQL 2.27.7 ran here, for Python and Actions: no security findings. Fixed: keypad PINs and most of each remote's token in DEBUG logs, `config.yaml` made readable for all by a setting changed in Home Assistant, a remote id ending in a line break. Code scanning and secret scanning alerts are the owner's to read. TLS, non-root containers and MAC bytes in topics stay in the backlog.
+3. **Correctness: the main result.** Keypads never worked: their messages were read at offsets no source supports, and the tests were built on the same layout. Also fixed: `last_seen` taken from the dongle's clock, an acknowledgement in two reports ending the dongle's thread, pairing mode left on after a failure, clean-up of a lost dongle and of a removed remote, a remote holding on to a lost device, `mqtt_tool` treating an unreadable `sensors.yaml` as an empty one. Each has a regression test that fails without the fix.
+4. **Tests:** 711 pass (9 need a dongle). Keypad tests use captured messages now. `actionlint` finds nothing.
+5. **Performance** (`scripts/benchmark.py`, new; the earlier figures counted differently): start 0.8 s with 10 sensors, 1.4 s with 100; 0.25 ms of CPU per event; idle CPU 0.1 %; 41 MiB at most, test harness included; no idle messages. 4.1.0 measures the same.
+6. **Quality bar** (Home Assistant's MQTT guidance): the keypad no longer has a battery voltage and chip temperature, which it never reports. Attributes on every entity stay in the backlog.
+7. **Upstream:** all 99 entities appear and are available in Home Assistant 2026.10.4, 2026.12.4 and 2027.1.0b0, with nothing in the log. HclX/wyzesense2mqtt-rs is active and the source of most protocol findings; HclX/WyzeSensePy, HclX/WyzeSenseUpdater and AK5nowman/WyzeSense are unchanged. Alarmo 1.10.20 read for the keypad guide.
+8. **Translations:** not applicable, as before.
+9. **Documentation:** the keypad guide's Alarmo settings were the wrong way round; it now has automations that work. The protocol's keypad sections, the README's entity lists and settings, the capture guide and the bug report form corrected.
+10. **Leftovers:** the keypad fuzzer (it searched for what is now known), an unused capture, `.dockerignore` entries from a template.
+11. **Design:** `bridge.py` is still to be split; answering a keypad as the Hub does, using a contact sensor's heartbeat, and finding a hub again by mDNS are new in the backlog.
+12. **As users run it:** PINs and MACs without quotes, a broken `sensors.yaml`, a broker that stops, refuses or loses everything, a dongle unplugged, cleaned up and plugged in again, a remote without a dongle. Not tried: real hardware (a keypad above all), a real Supervisor.
+13. **`repo-workflow`:** as described, except that `sync-dev` could overwrite something pushed to `dev` at the same moment, now fixed here and in the app repository.
+
+**Decided after the review, for 4.1.1:** no keypad PIN is valid until one is set, PIN capture ends after 2 minutes, remotes stay paired while the listener is off, and a new `config.yaml` is private.
 
 ## 2026-12-22: full review
 

@@ -177,21 +177,13 @@ def make_leak_v2_payload(
     return header + body
 
 
-def make_keypad_hms_payload(
+def make_keypad_payload(
     mac: str = "KPADKPAD",
-    sensor_type: int = 0x05,
     sub_event: int = 0x02,
-    state_byte: int = 0x01,
+    data: bytes = b"\x01\x00",
     battery: int = 100,
     signal_strength: int = 40,
-    pin: str = "",
 ) -> bytes:
-    import struct
-
-    header = struct.pack(">B8sB", 0x00, mac.encode("ascii"), sensor_type)
-    pin_bytes = pin.encode("ascii") if pin else b""
-    total_len = 6 + len(pin_bytes)
-    padding = b"\x00" * 4
-    data = struct.pack(">B", total_len) + padding + struct.pack(">BBB", sub_event, state_byte, battery)
-    data += struct.pack(">B", signal_strength) + pin_bytes
-    return header + data
+    """Alarm2 payload of a keypad event; protocol.md §6.2 has the layout."""
+    body = bytes([0x17, battery, 0x00, sub_event]) + data + bytes([0x8B, 0x7A])
+    return b"\xea" + mac.encode("ascii") + b"\x05" + bytes([len(body)]) + body + bytes([signal_strength])

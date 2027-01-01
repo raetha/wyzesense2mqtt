@@ -2,9 +2,49 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [4.1.1] - 2027-01-01
+
+Reads the keypad's messages correctly, gives PINs, remotes and `config.yaml` safer defaults, and fixes sensors and dongles that were shown as offline without a reason.
+
+**On upgrade:** if an automation uses a keypad's `pin_valid`, [add a PIN](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md#configuring-pins) first: no PIN is valid until you do.
+
+### Changed
+
+- **Keypad: no PIN is valid until you set one.** Without any PIN set, every PIN was reported as valid, so an automation that disarms on a valid PIN would have let anyone in.
+- **Keypad: "Arm PIN capture" waits 2 minutes for a PIN.** It used to stay on, and added the next PIN anyone entered.
+- **Remote bridge: turning off "WebSocket remote listener" only disconnects the remotes.** They're unavailable until it's on again, and then connect by themselves. Before, they were removed and had to be paired again. "Remove remote" still does that, now also for a remote that hasn't connected since the hub started.
+
+### Fixed
+
+- **Keypad: buttons, PINs and motion are recognised.** ws2m read a keypad's messages at the wrong places, so none of them did anything. They're now read as the Wyze Hub's were captured. This hasn't been tried on a keypad yet: if you have one, please [tell us how it goes](https://github.com/raetha/wyzesense2mqtt/issues). Thanks to @HclX, whose captures show how the Hub and its keypads talk, and to @drinfernoo.
+- **Keypad: the alarm's state is sent to the keypad as the Wyze Hub does it,** also while arming, pending, or in night, vacation and custom modes. Each change also held up every other command for two seconds.
+- **The [keypad guide](https://github.com/raetha/wyzesense2mqtt/blob/main/docs/keypad.md) has automations that work with Alarmo.** Its Alarmo settings were the wrong way round. PINs written without quotes in `sensors.yaml` work too.
+- **Sensors no longer go offline right after a message** when the dongle's clock isn't set yet, or stay online for good when it's ahead.
+- **A dongle isn't lost any more when a reply arrives in two parts.**
+- **A pairing that fails partway ends pairing mode.** The dongle went on accepting any sensor put in pairing mode nearby.
+- **Cleanup removed dongles works for a dongle that was unplugged while ws2m runs.** It did nothing until a restart.
+- **Remote bridge: "Remove remote" leaves nothing behind on the MQTT broker.** The remote's dongles came back as offline messages, and its dongle and log level settings stayed.
+- **Remote bridge: a dongle that's plugged in again keeps its device path,** which a container needs to find it. A remote without a dongle says so in one line.
+- Remote pairing no longer shows as active after a restart of the hub during pairing.
+- **`mqtt_tool` stops when it can't read `sensors.yaml`** instead of clearing every sensor and emptying the file, and says so when the broker refuses it or can't be reached. `dongle_tool raw` says so when a packet isn't valid.
+- The log no longer repeats every 5 seconds that the broker is away.
+
+### Security
+
+- **Keypad PINs and remotes' tokens stay out of the log.** At log level DEBUG, which bug reports ask for, it had the digits of each PIN entered on a keypad, and most (not all) of each remote's token.
+- **A new `config.yaml` is readable by its owner only.** An existing one stays as it is.
+- **`config.yaml` keeps the permissions you gave it.** A setting changed from Home Assistant made it readable for everyone again, with the MQTT password in it.
+
+### Internal
+
+- `sync-dev` no longer overwrites something pushed to `dev` at the same moment.
+- `scripts/benchmark.py` measures start time, CPU, messages and memory with simulated sensors.
+- `tools/fuzz_keypad.py` is gone: it searched for the message the keypad guide now describes.
+- Tests with keypad messages captured from a Wyze Hub, and end to end for the keypad, a failed pairing, a lost dongle's clean-up and a dongle with a wrong clock.
 
 ## [4.1.0] - 2026-12-22
 
@@ -434,7 +474,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.1...dev
+[4.1.1]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...4.1.1
 [4.1.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...4.1.0
 [4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
 [4.0.2]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.1...v4.0.2
