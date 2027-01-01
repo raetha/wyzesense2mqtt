@@ -345,19 +345,19 @@ def test_keypad_works_end_to_end(start_hub):
 
 
 def test_pin_capture_ends_by_itself(start_hub, monkeypatch):
-    import bridge as bridge_module
+    import dongle_worker
 
     dongle = SimulatedDongle("LOCALDGL", ["KPADKPAD"])
     bridge, broker = start_hub([dongle], sensors={"KPADKPAD": {"sensor_type": "keypad", "pins": None}})
     pins = lambda: bridge._registry.sensors["KPADKPAD"]["pins"]  # noqa: E731
 
-    monkeypatch.setattr(bridge_module, "PIN_CAPTURE_SECONDS", 0)
+    monkeypatch.setattr(dongle_worker, "PIN_CAPTURE_SECONDS", 0)
     broker.send("ws2m/sensor/KPADKPAD/add_pin", "arm")
     dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
     wait_for(lambda: broker.last("ws2m/sensor/KPADKPAD/pin"), "the PIN")
     assert pins() == []
 
-    monkeypatch.setattr(bridge_module, "PIN_CAPTURE_SECONDS", 120)
+    monkeypatch.setattr(dongle_worker, "PIN_CAPTURE_SECONDS", 120)
     broker.send("ws2m/sensor/KPADKPAD/add_pin", "arm")
     dongle.keypad("KPADKPAD", sub_event=0x08, data=b"\x01\x02\x03\x04")
     wait_for(lambda: pins() == ["1234"], "the PIN to be added")
