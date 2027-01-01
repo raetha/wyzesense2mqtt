@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.2.0] - 2027-01-01
+
+Answers keypads as the Wyze Hub does, corrects missed door and window events, shows the right temperature for climate sensors that measure in °C, and lets remotes find their hub by themselves.
+
 **On upgrade:** if your climate sensor showed a temperature that was far too low and you corrected it in Home Assistant, such as with a template, remove that correction.
 
 ### Added
@@ -493,7 +497,8 @@ files automatically (originals kept at `dongles.migrated/`).
 - Removed `codeql-analysis.yml`; CodeQL scanning enabled via GitHub's
   default setup in repository security settings.
 
-[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.1...dev
+[Unreleased]: https://github.com/raetha/wyzesense2mqtt/compare/4.2.0...dev
+[4.2.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.1...4.2.0
 [4.1.1]: https://github.com/raetha/wyzesense2mqtt/compare/4.1.0...4.1.1
 [4.1.0]: https://github.com/raetha/wyzesense2mqtt/compare/4.0.3...4.1.0
 [4.0.3]: https://github.com/raetha/wyzesense2mqtt/compare/v4.0.2...4.0.3
