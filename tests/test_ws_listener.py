@@ -9,11 +9,15 @@ mock WebSocket object — no real network is involved.
 import json
 import logging
 import pathlib
+import sys
 import tempfile
+import time
 from unittest.mock import MagicMock
 
 import pytest
 from ws_listener import WebSocketListener
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "remote"))
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -769,3 +773,39 @@ class TestReAdoptionWarning:
         assert any("Re-adopting" in r.message for r in caplog.records)
         # The old token must actually have been replaced
         assert (remotes_path / "pi-floor2" / "token").read_text() != "old-token"
+
+
+class TestMdns:
+    """The hub's advertisement and the remote's search for it, with the real zeroconf."""
+
+    def test_remote_finds_the_hub_where_it_is_now(self, tmp_path, monkeypatch):
+        import ws_listener
+
+        from remote import _discover_hub_via_mdns
+
+        addresses = ["127.0.0.1"]
+        monkeypatch.setattr(ws_listener, "_network_address", lambda: addresses[-1])
+        monkeypatch.setattr(ws_listener, "_ADDRESS_CHECK_SECONDS", 0.05)
+        listener = WebSocketListener(8765, "mdns-test-hub", "1", tmp_path, lambda: False, lambda t: None, _logger)
+        listener.start_mdns()
+        try:
+            if not listener.mdns_active:
+                pytest.skip("no multicast here")
+            assert _discover_hub_via_mdns(10, "mdns-test-hub") == ("ws://127.0.0.1:8765", "mdns-test-hub")
+            addresses.append("127.0.0.9")
+            deadline = time.monotonic() + 10
+            while listener._advertised_ip != "127.0.0.9" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert _discover_hub_via_mdns(10, "mdns-test-hub") == ("ws://127.0.0.9:8765", "mdns-test-hub")
+            assert _discover_hub_via_mdns(0.5, "mdns-other-hub") is None
+        finally:
+            listener.stop_mdns()
+        assert not listener.mdns_active
+
+    def test_starts_without_a_network(self, monkeypatch):
+        import ws_listener
+
+        offline = MagicMock(side_effect=OSError("Network is unreachable"))
+        monkeypatch.setattr(ws_listener, "_network_address", offline)
+        monkeypatch.setattr(ws_listener.socket, "gethostbyname", offline)
+        assert ws_listener._address_at_start() == "127.0.0.1"

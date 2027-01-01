@@ -43,6 +43,9 @@ class SimulatedDongle:
         fields.setdefault("timestamp_ms", int(time.time() * 1000))
         self.send(ASYNC, 0x19, make_alarm_payload(mac, **fields))
 
+    def heartbeat(self, mac: str, **fields) -> None:
+        self.alarm(mac, event=0xA1, **fields)
+
     def keypad(self, mac: str, **fields) -> None:
         self.send(ASYNC, 0x55, make_keypad_payload(mac, **fields))
 

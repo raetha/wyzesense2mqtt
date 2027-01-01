@@ -25,6 +25,8 @@ Each component entry includes:
 - `has_entity_name: true`, with a short sentence-case name such as `"Extension probe"`. Two exceptions: `name: null` gives a device's main entity (contact, motion, leak, the keypad's alarm panel) the device's own name, and where the device class says it all (`battery`, `temperature`, `connectivity`) `name` is left out, so Home Assistant uses its own translated one.
 - `availability` with `availability_mode: all`: a sensor's own status, its dongle's, the remote's if there is one, and the hub's (`<self_topic_root>/hub/<uuid>/status`, which is also the MQTT last will).
 
+The sensors' `last_seen` entity has an `availability` of its own, the hub's status only, so that it still says when after the sensor is lost. A component's own fields win over the shared ones. Checked with Home Assistant 2026.12.4 on 2027-01-01.
+
 Device-level fields (`device`, `origin`, `availability`, `availability_mode`, `state_topic`, `qos`) are set once at the top level and shared by all components.
 
 ## New entities added in 4.0.0
@@ -60,6 +62,7 @@ QoS and retain can't be configured (3.x had `mqtt_qos` and `mqtt_retain`). They 
 | Discovery config | 1 | true | HA must recover entity config after restart |
 | Sensor data payload | 0 | false | High-frequency; stale reads undesirable |
 | Commands (buttons, selects) | 1 | false | Reliable delivery; must not replay on reconnect |
+| Last seen | 1 | true | HA must recover it after restart; the next message may take hours |
 | Number/config state topics | 1 | true | HA must recover current values after restart |
 
 Everything retained is published again after each reconnect to the broker, which may have lost it. Home Assistant ignores a discovery message it already has, so its birth message (`homeassistant/status`) isn't needed.
@@ -68,7 +71,7 @@ Everything retained is published again after each reconnect to the broker, which
 
 Every device discovery payload includes `origin.name: "WyzeSense2MQTT"`, which identifies the payload as ours. `origin` is part of the HA device discovery schema, so this is the only tagging the payload can carry — HA validates device discovery payloads strictly and **rejects unknown top-level keys** ("extra keys not allowed"), so no custom keys (such as an embedded schema version) may ever be added to a discovery payload. The discovery schema version is instead tracked in `migrations.yaml` and is derivable from the topic path itself: v2 topics live under `<hass_topic_root>/device/ws2m_sensor_<mac>/config`, while v1 topics used the legacy per-entity `<hass_topic_root>/<platform>/wyzesense_<mac>/<entity>/config` form. Tooling (see below) uses the topic path plus `origin.name` and the `wyzesense_<mac>_*` component unique_ids to find and identify our retained discovery topics on the broker.
 
-Additionally, the sensor data payload (published to `<self_topic_root>/sensor/<mac>`) includes `ws2m_version` and `ws2m_discovery_schema`. Since several entities use `json_attributes_topic` pointing at this topic, these show up as entity attributes in HA — a quick visual check that a device is running the schema you expect, and a hint that something's stale if a device's attributes show an old `ws2m_discovery_schema` after an upgrade. Data payloads are not validated by HA, so metadata keys are safe there; keypad `pins` are stripped before publishing so PIN codes never appear on the broker.
+Additionally, the sensor data payload (published to `<self_topic_root>/sensor/<mac>`) includes `ws2m_version` and `ws2m_discovery_schema`. Since several entities use (until 5.0, which removes the attributes) `json_attributes_topic` pointing at this topic, these show up as entity attributes in HA — a quick visual check that a device is running the schema you expect, and a hint that something's stale if a device's attributes show an old `ws2m_discovery_schema` after an upgrade. Data payloads are not validated by HA, so metadata keys are safe there; keypad `pins` are stripped before publishing so PIN codes never appear on the broker.
 
 ### `cleanup-discovery` CLI
 

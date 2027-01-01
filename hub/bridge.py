@@ -570,6 +570,9 @@ class DongleWorker:
             wait=wait,
             probe_available=probe_available,
         )
+        state = self._registry.state.get(mac, {})
+        if state.get("heard", True) and "last_seen" in state:
+            self._gateway.publish_last_seen(mac, state["last_seen"], wait=wait)
 
     def _remove_sensor(self, mac: str, wait: bool = True) -> None:
         """Unpair from dongle, clear MQTT topics, remove from registry."""
@@ -1048,7 +1051,8 @@ class DongleWorker:
                 self._publish_sensor_discovery(event.mac)
 
         # Our clock, not the event's: the dongle's is wrong until its time is set.
-        registry.state[event.mac]["last_seen"] = time.time()
+        registry.state[event.mac].update(last_seen=time.time(), heard=True)
+        self._gateway.publish_last_seen(event.mac, registry.state[event.mac]["last_seen"])
         if not registry.state[event.mac]["online"]:
             registry.state[event.mac]["online"] = True
             _name = registry.sensors.get(event.mac, {}).get("name", "")
@@ -1140,6 +1144,11 @@ class DongleWorker:
         if event.event not in ("alarm", "status"):
             self._logger.debug(f"Ignoring non-data event type {event.event!r} from {event.mac}")
             return
+
+        if hasattr(event, "state"):
+            newest = registry.is_newest_state(event.mac, event.timestamp)
+            if event.event == "status" and not newest:
+                del event.state
 
         payload = {}
         payload.update(registry.sensors.get(event.mac, {}))

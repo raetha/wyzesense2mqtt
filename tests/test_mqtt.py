@@ -1972,3 +1972,13 @@ def test_publish_hub_discovery_orphan_retention_entity(tmp_config_dir):
     assert comp["max"] == 365
     assert comp["state_topic"].endswith("/orphan_retention_days")
     assert comp["command_topic"].endswith("/orphan_retention_days/set")
+
+
+def test_last_seen_stays_available_when_the_sensor_is_lost(tmp_config_dir):
+    gw, cfg = _make_gateway()
+    gw.publish_sensor_discovery("AAAAAAAA", {"sensor_type": "switch"}, "DONGLE_A", TEST_HUB_ID, sensor_online=True)
+    payload = json.loads(gw._client.publish.call_args_list[0].kwargs["payload"])
+    last_seen = payload["components"]["last_seen"]
+    assert last_seen["state_topic"] == f"{cfg['self_topic_root']}/sensor/AAAAAAAA/last_seen"
+    assert last_seen["availability"] == [{"topic": f"{cfg['self_topic_root']}/hub/{TEST_HUB_ID}/status"}]
+    assert "value_template" not in last_seen

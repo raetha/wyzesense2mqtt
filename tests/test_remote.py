@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -644,3 +645,93 @@ class TestLostDongle:
         assert result.returncode == 1
         assert "contains no character devices" in result.stdout
         assert "Traceback" not in result.stdout + result.stderr
+
+
+class TestHubFinder:
+    @pytest.fixture()
+    def search(self, monkeypatch):
+        """Replaces the mDNS search; set its return_value to what is found."""
+        import remote as remote_mod
+
+        monkeypatch.delenv("WS2M_HUB_TOKEN", raising=False)
+        search = MagicMock(return_value=None)
+        monkeypatch.setattr(remote_mod, "_discover_hub_via_mdns", search)
+        return search
+
+    def _finder(self, data_dir, paired=None, **kwargs):
+        from remote import HubFinder
+
+        if paired:
+            (data_dir / "hub_token").write_text("secret")
+            (data_dir / "hub_id").write_text(paired)
+        return HubFinder(data_dir, **kwargs)
+
+    def test_looks_for_the_paired_hub_only(self, tmp_path, search):
+        search.return_value = ("ws://a", "hub-a")
+        self._finder(tmp_path, paired="hub-a").find()
+        assert search.call_args.args[1] == "hub-a"
+
+    def test_looks_for_any_hub_once_the_token_is_gone(self, tmp_path, search):
+        search.return_value = ("ws://b", "hub-b")
+        finder = self._finder(tmp_path, paired="hub-a")
+        (tmp_path / "hub_token").unlink()
+        finder.find()
+        assert search.call_args.args[1] is None
+
+    def test_says_how_to_pair_with_another_hub(self, tmp_path, search):
+        with pytest.raises(RuntimeError, match="hub-a.*delete hub_token"):
+            self._finder(tmp_path, paired="hub-a").find()
+        with pytest.raises(RuntimeError, match="hub-b.*hub-a.*delete hub_token"):
+            self._finder(tmp_path, paired="hub-a", hub_id="hub-b").find()
+
+    def test_find_again_keeps_the_address_when_nothing_is_found(self, tmp_path, search):
+        search.return_value = old = ("ws://a", "hub-a")
+        finder = self._finder(tmp_path)
+        finder.find()
+        search.return_value = None
+        assert not finder.find_again(old)
+        assert finder.hub == old
+        search.return_value = ("ws://a2", "hub-a")
+        assert finder.find_again(old)
+        assert search.call_args.args[1] == "hub-a"  # also when it isn't paired yet
+        searches = search.call_count
+        assert finder.find_again(old)  # a second relay profits from the first one's search
+        assert search.call_count == searches
+
+    def test_a_new_token_is_not_tied_to_the_previous_hub(self, tmp_path):
+        (tmp_path / "hub_id").write_text("hub-a")
+        _make_remote(tmp_path)._save_token("tok")
+        assert not (tmp_path / "hub_id").exists()
+
+    def test_a_configured_url_is_never_looked_up(self, tmp_path, search, monkeypatch):
+        import remote as remote_mod
+
+        relay = _make_remote(tmp_path)
+        relay._reconnect_delay_initial = relay._reconnect_delay_max = 0.001
+        tries = []
+
+        def refuse(url, **_):
+            tries.append(url)
+            if len(tries) == 6:
+                relay._stop.set()
+            raise ConnectionRefusedError
+
+        monkeypatch.setattr(remote_mod.websockets.sync.client, "connect", refuse)
+        relay._connection_loop()
+        assert set(tries) == {"ws://localhost:8765"}
+        search.assert_not_called()
+
+
+def test_a_stop_signal_ends_the_relays(tmp_path, monkeypatch):
+    """They kept running, so Docker had to kill the remote after 10 seconds."""
+    sup = _make_supervisor(tmp_path, device="/dev/null")
+    relay = MagicMock()
+    relay.run.side_effect = sup._stop.wait
+    monkeypatch.setattr(sup, "_make_relay", lambda path: relay)
+    monkeypatch.setattr(sup, "_health_loop", MagicMock(side_effect=KeyboardInterrupt))
+    guard = threading.Timer(5, sup._stop.set)
+    guard.start()
+    with pytest.raises(KeyboardInterrupt):
+        sup.run()
+    assert guard.is_alive()
+    guard.cancel()
